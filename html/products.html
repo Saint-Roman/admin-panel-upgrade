@@ -1,0 +1,1420 @@
+<!DOCTYPE html>
+<html lang="zxx">
+
+<head>
+    <base href="/">
+    <!-- Meta -->
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+    <meta name="description" content="">
+    <meta name="keywords" content="">
+    <meta name="author" content="Awaiken">
+    <!-- Page Title -->
+    <title>Shop All | Saint Roman</title>
+    <!-- Favicon Icon -->
+    <link rel="shortcut icon" type="image/x-icon" href="images/favicon.png">
+    <!-- Custom Fonts Css-->
+    <link href="css/fonts.css" rel="stylesheet" media="screen">
+    <!-- Bootstrap Css -->
+    <link href="css/bootstrap.min.css" rel="stylesheet" media="screen">
+    <!-- SlickNav Css -->
+    <link href="css/slicknav.min.css" rel="stylesheet">
+    <!-- Swiper Css -->
+    <link rel="stylesheet" href="css/swiper-bundle.min.css">
+    <!-- Font Awesome Icon Css-->
+    <link href="css/all.min.css" rel="stylesheet" media="screen">
+    <!-- Animated Css -->
+    <link href="css/animate.css" rel="stylesheet">
+    <!-- Magnific Popup Core Css File -->
+    <link rel="stylesheet" href="css/magnific-popup.css">
+    <!-- Mouse Cursor Css File -->
+    <!-- <link rel="stylesheet" href="css/mousecursor.css"> -->
+    <!-- Main Custom Css -->
+    <link href="css/custom.css" rel="stylesheet" media="screen">
+    <!-- Compact banner cards (like homepage Best Offers) -->
+    <style>
+        #live-banner-hero {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 32px;
+            flex-wrap: wrap;
+        }
+
+        .live-banner {
+            flex: 1 1 300px;
+            display: flex;
+            background: #fff;
+            border-radius: 12px;
+            overflow: hidden;
+            border: 1px solid #eee;
+            text-decoration: none;
+            color: inherit;
+            transition: box-shadow 0.3s;
+        }
+
+        .live-banner:hover {
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+        }
+
+        .live-banner figure {
+            margin: 0;
+            flex-shrink: 0;
+            width: 200px;
+        }
+
+        .live-banner img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        .live-banner-content {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            padding: 20px 24px;
+            gap: 6px;
+        }
+
+        .live-banner-badge {
+            font-size: 13px;
+            font-weight: 600;
+            color: #333;
+        }
+
+        .live-banner-content h2 {
+            margin: 0;
+            font-size: 18px;
+            font-weight: 600;
+            color: #111;
+            line-height: 1.3;
+        }
+
+        .live-banner-content p {
+            margin: 0;
+            font-size: 13px;
+            color: #666;
+        }
+
+        .live-banner-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 6px;
+            padding: 8px 20px;
+            background: #111;
+            color: #fff;
+            border-radius: 50px;
+            font-size: 13px;
+            font-weight: 500;
+            text-decoration: none;
+            width: fit-content;
+            transition: background 0.2s;
+        }
+
+        .live-banner-btn:hover {
+            background: #333;
+        }
+
+        @media (max-width: 768px) {
+            #live-banner-hero {
+                flex-direction: column;
+            }
+
+            .live-banner {
+                flex: 1 1 100%;
+            }
+
+            .live-banner figure {
+                width: 140px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- Preloader Start -->
+    <div class="preloader">
+        <div class="loading-container">
+            <div class="loading-outer-ring"></div><svg class="loading-ring" viewBox="0 0 120 120" width="120" height="120"><circle class="loading-ring-track" cx="60" cy="60" r="56"></circle></svg>
+            <div id="loading-icon"><img src="images/loader.svg" alt=""></div>
+        </div>
+    </div>
+    <!-- Preloader End -->
+
+    <!-- Topbar Section Start -->
+    <div class="topbar">
+        <div class="container">
+            <div class="row align-items-center">
+                <div class="col-lg-12">
+                    <!-- Topbar Content Information Start -->
+                    <div class="topbar-content-info">
+                        <p id="live-announcement"><i class="fa-regular fa-clock"></i> Elevate Your Everyday Essentials
+                            — Enjoy Free Shipping on Multi-Pack Bundles Above ₹1999</p>
+                    </div>
+                    <!-- Topbar Content Information End -->
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- Topbar Section End -->
+
+    <!-- Header Start -->
+    <header class="main-header">
+        <div class="header-sticky">
+            <nav class="navbar navbar-expand-lg">
+                <div class="header-action-box">
+                    <!-- Logo Start -->
+                    <a class="navbar-brand" href="./">
+                        <img src="images/logo.svg" alt="Logo">
+                    </a>
+                    <!-- Logo End -->
+
+                    <!-- Header Search Form Box Start -->
+                    <div class="header-search-form-box">
+                        <!-- Header Search Form Start -->
+                        <form class="header-search-form" id="headerForm" action="/products" method="GET" role="search">
+                            <div class="form-group">
+                                <input type="search" name="q" id="headerSearchInput" aria-label="Search products" class="form-control"
+                                    placeholder="Search By Products..." required>
+                                <button type="submit" class="header-search-btn"><i
+                                        class="fa-solid fa-magnifying-glass"></i></button>
+                            </div>
+                        </form>
+                        <!-- Header Search Form End -->
+                    </div>
+                    <!-- Header Search Form Box End -->
+
+                    <!-- Header Action Details Start -->
+                    <div class="header-action-details mobile-hide">
+                        <ul>
+                            <li><a href="/account-dashboard"><img src="images/icon-user.svg" alt="">Account</a></li>
+                            <li><a href="/account-wishlist"><img src="images/icon-wishlist-primary.svg"
+                                        alt="">Wishlist</a></li>
+                            <li><a href="/cart"><img src="images/icon-cart-primary.svg" alt="">Cart</a></li>
+                        </ul>
+                    </div>
+                    <!-- Header Action Details End -->
+                </div>
+
+                <!-- Main Menu Start -->
+                <div class="main-menu">
+                    <div class="collapse navbar-collapse">
+                        <div class="nav-menu-wrapper">
+                            <ul class="navbar-nav mr-auto" id="menu">
+                                <li class="nav-item"><a class="nav-link" href="./">Home</a></li>
+                                <li class="nav-item mega-menu submenu position-static" data-menu="men">
+                                    <a class="nav-link" href="/category/men-s-fashion">Men</a>
+                                    <!-- Dropdown Menu Start -->
+                                    <ul class="dropdown-menu">
+                                        <!-- Mega Menu Box Start -->
+                                        <li class="mega-menu-box">
+                                            <div class="mega-menu-links-box">
+                                                <div class="mega-menu-link">
+                                                    <h2>Men's Collection</h2>
+                                                    <ul>
+                                                        <li><a href="/products?category=men-s-fashion&amp;tag=summer">Summer Collection</a></li>
+                                                        <li><a href="/products?category=men-s-fashion&amp;tag=winter">Winter Collection</a></li>
+                                                        <li><a href="/products?category=men-s-fashion&amp;tag=formal">Formal Wear Collection</a></li>
+                                                        <li><a href="/products?category=men-s-fashion&amp;tag=luxury">Luxury Fashion Collection</a></li>
+                                                        <li><a href="/products?category=men-s-fashion&amp;tag=accessories">Accessories Collection</a></li>
+                                                        <li><a href="/products?category=men-s-fashion&amp;tag=footwear">Footwear Collection</a></li>
+                                                    </ul>
+                                                </div>
+                                                <div class="mega-menu-link">
+                                                    <h2>Shop features</h2>
+                                                    <ul>
+                                                        <li><a href="/category/men-s-fashion">Premium Quality Products</a></li>
+                                                        <li><a href="/delivery-policy">Cash on Delivery</a>
+                                                        </li>
+                                                        <li><a href="/delivery-policy">Fast Delivery Services</a>
+                                                        </li>
+                                                        <li><a href="/refund-return">Easy Returns & Exchanges</a>
+                                                        </li>
+                                                        <li><a href="/contact">24/7 Customer Support</a></li>
+                                                        <li><a href="/account-dashboard">My Account</a></li>
+                                                    </ul>
+                                                </div>
+                                            </div>
+                                            <div class="mega-menu-items-list">
+                                                <div class="mega-menu-item">
+                                                    <div class="mega-menu-item-image">
+                                                        <a href="/category/men-s-fashion" data-cursor-text="View">
+                                                            <figure class="image-anime">
+                                                                <img src="images/mega-menu-item-image-1.jpg" alt="">
+                                                            </figure>
+                                                        </a>
+                                                    </div>
+                                                    <div class="mega-menu-item-content">
+                                                        <h2><a href="/products?category=men-s-fashion&amp;tag=new-arrival">New Arrivals</a></h2>
+                                                        <p>Discover the latest fashion arrivals and exclusive </p>
+                                                    </div>
+                                                </div>
+                                                <div class="mega-menu-item">
+                                                    <div class="mega-menu-item-image">
+                                                        <a href="/category/men-s-fashion" data-cursor-text="View">
+                                                            <figure class="image-anime">
+                                                                <img src="images/mega-menu-item-image-2.jpg" alt="">
+                                                            </figure>
+                                                        </a>
+                                                    </div>
+                                                    <div class="mega-menu-item-content">
+                                                        <h2><a href="/products?category=men-s-fashion&amp;tag=summer">Summer Collection</a></h2>
+                                                        <p>Discover our Summer Collection featuring breathable fabrics.
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <div class="mega-menu-item big-offer-box">
+                                                    <div class="mega-menu-item-image">
+                                                        <figure>
+                                                            <img src="images/mega-menu-item-image-3.jpg" alt="">
+                                                        </figure>
+                                                    </div>
+                                                    <div class="mega-menu-item-content">
+                                                        <span>-new collection-</span>
+                                                        <h2>Night Wear</h2>
+                                                        <h3>Discover our Night Wear Collection for ultimate comfort and relaxation.</h3>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </li>
+                                    </ul>
+                                </li>
+                                <li class="nav-item mega-menu submenu position-static" data-menu="women">
+                                    <a class="nav-link" href="/category/women-s-fashion">Women</a>
+                                    <!-- Dropdown Menu Start -->
+                                    <ul class="dropdown-menu">
+                                        <!-- Mega Menu Box Start -->
+                                        <li class="mega-menu-box">
+                                            <div class="mega-menu-links-box">
+                                                <!-- Mega Menu Link Start -->
+                                                <div class="mega-menu-link">
+                                                    <h2>Women's Collection</h2>
+                                                    <ul>
+                                                        <li><a href="/products?category=women-s-fashion&amp;tag=summer">Summer Collection</a></li>
+                                                        <li><a href="/products?category=women-s-fashion&amp;tag=winter">Winter Collection</a></li>
+                                                        <li><a href="/products?category=women-s-fashion&amp;tag=formal">Formal Wear Collection</a></li>
+                                                        <li><a href="/products?category=women-s-fashion&amp;tag=luxury">Luxury Fashion Collection</a></li>
+                                                        <li><a href="/products?category=women-s-fashion&amp;tag=accessories">Accessories Collection</a></li>
+                                                        <li><a href="/products?category=women-s-fashion&amp;tag=footwear">Footwear Collection</a></li>
+                                                    </ul>
+                                                </div>
+                                                <!-- Mega Menu Link End -->
+
+                                                <!-- Mega Menu Link Start -->
+                                                <div class="mega-menu-link">
+                                                    <h2>Shop features</h2>
+                                                    <ul>
+                                                        <li><a href="/category/women-s-fashion">Premium Quality Products</a></li>
+                                                        <li><a href="/delivery-policy">Cash on Delivery</a>
+                                                        </li>
+                                                        <li><a href="/delivery-policy">Fast Delivery Services</a>
+                                                        </li>
+                                                        <li><a href="/refund-return">Easy Returns & Exchanges</a>
+                                                        </li>
+                                                        <li><a href="/contact">24/7 Customer Support</a></li>
+                                                        <li><a href="/account-dashboard">My Account</a></li>
+                                                    </ul>
+                                                </div>
+                                                <!-- Mega Menu Link End -->
+                                            </div>
+
+                                            <!-- Mega Menu Items List Start -->
+                                            <div class="mega-menu-items-list">
+                                                <!-- Mega Menu Item Start -->
+                                                <div class="mega-menu-item">
+                                                    <!-- Mega Menu Item Image Start -->
+                                                    <div class="mega-menu-item-image">
+                                                        <a href="/category/women-s-fashion" data-cursor-text="View">
+                                                            <figure class="image-anime">
+                                                                <img src="images/mega-menu-item-image-1.jpg" alt="">
+                                                            </figure>
+                                                        </a>
+                                                    </div>
+                                                    <!-- Mega Menu Item Image End -->
+
+                                                    <!-- Mega Menu Item Content Start -->
+                                                    <div class="mega-menu-item-content">
+                                                        <h2><a href="/products?category=women-s-fashion&amp;tag=new-arrival">New Arrivals</a></h2>
+                                                        <p>Discover the latest fashion arrivals and exclusive </p>
+                                                    </div>
+                                                    <!-- Mega Menu Item Content End -->
+                                                </div>
+                                                <!-- Mega Menu Item End -->
+
+                                                <!-- Mega Menu Item Start -->
+                                                <div class="mega-menu-item">
+                                                    <!-- Mega Menu Item Image Start -->
+                                                    <div class="mega-menu-item-image">
+                                                        <a href="/category/women-s-fashion" data-cursor-text="View">
+                                                            <figure class="image-anime">
+                                                                <img src="images/mega-menu-item-image-2.jpg" alt="">
+                                                            </figure>
+                                                        </a>
+                                                    </div>
+                                                    <!-- Mega Menu Item Image End -->
+
+                                                    <!-- Mega Menu Item Content Start -->
+                                                    <div class="mega-menu-item-content">
+                                                        <h2><a href="/products?category=women-s-fashion&amp;tag=summer">Summer Collection</a></h2>
+                                                        <p>Discover our Summer Collection featuring breathable fabrics.
+                                                        </p>
+                                                    </div>
+                                                    <!-- Mega Menu Item Content End -->
+                                                </div>
+                                                <!-- Mega Menu Item End -->
+
+                                                <!-- Mega Menu Item Start -->
+                                                <div class="mega-menu-item big-offer-box">
+                                                    <!-- Mega Menu Item Image Start -->
+                                                    <div class="mega-menu-item-image">
+                                                        <figure>
+                                                            <img src="images/mega-menu-item-image-3.jpg" alt="">
+                                                        </figure>
+                                                    </div>
+                                                    <!-- Mega Menu Item Image End -->
+
+                                                    <!-- Mega Menu Item Content Start -->
+                                                    <div class="mega-menu-item-content">
+                                                        <span>-new collection-</span>
+                                                        <h2>Night Wear</h2>
+                                                        <h3>Discover our Night Wear Collection for ultimate comfort and relaxation.</h3>
+                                                    </div>
+                                                    <!-- Mega Menu Item Content End -->
+                                                </div>
+                                                <!-- Mega Menu Item End -->
+                                            </div>
+                                            <!-- Mega Menu Items List End -->
+                                        </li>
+                                        <!-- Mega Menu Box End -->
+                                    </ul>
+                                    <!-- Dropdown Menu End -->
+                                </li>
+                                <li class="nav-item"><a class="nav-link" href="/contact">Contact Us</a></li>
+                                <li class="nav-item submenu"><a class="nav-link" href="#">My Account</a>
+                                    <ul>
+                                        <li class="nav-item"><a class="nav-link" href="/login">Login / Register</a>
+                                        </li>
+                                        <li class="nav-item"><a class="nav-link" href="/forgot-password">Forgot
+                                                Password</a></li>
+                                        <li class="nav-item"><a class="nav-link" href="/account-dashboard">My
+                                                Account</a></li>
+                                        <li class="nav-item"><a class="nav-link" href="/account-order">My Order</a>
+                                        </li>
+                                        <li class="nav-item"><a class="nav-link" href="/account-download">My
+                                                Download</a></li>
+                                    </ul>
+                                </li>
+                                <li>
+                                    <span class="header-action-details desktop-hide">
+                                        <a href="/account-dashboard">Account</a>
+                                        <a href="/account-wishlist">Wishlist</a>
+                                        <a href="/cart">Cart</a>
+                                    </span>
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="header-contact-info" data-store-contact hidden>
+                            <ul></ul>
+                        </div>
+                    </div>
+                    <div class="navbar-toggle"></div>
+                </div>
+            </nav>
+            <div class="responsive-menu"></div>
+        </div>
+    </header>
+    <!-- Header End -->
+
+    <!-- Page Header Start -->
+    <div class="page-header dark-section parallaxie">
+        <div class="container">
+            <div class="row">
+                <div class="col-lg-12">
+                    <!-- The heading read "Premium watch" on every products, category and tag
+                         view — a leftover from the template's demo store, and the page's only
+                         <h1>. It is set from the same filter state that drives the breadcrumb
+                         and the result count below. The static breadcrumb that used to sit
+                         here is gone: the live one in the results header is the real trail,
+                         and the page was rendering both. -->
+                    <div class="page-header-box">
+                        <h1 class="text-anime-style-3" data-cursor="-opaque" id="products-title">All Products</h1>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- Page Header End -->
+
+    <!-- Page Products Section Start -->
+    <div class="page-products">
+        <div class="container">
+            <!-- Live banner hero (admin-managed, compact card layout) - COMMENTED OUT
+                 The script at the bottom of this page fills this element from the
+                 admin Banners list. It is guarded by "if (heroEl && ...)", so with
+                 the element gone the cards simply never render and nothing errors.
+                 To restore: delete this comment and uncomment the div below. -->
+            <!-- <div id="live-banner-hero"></div> -->
+            <div class="row">
+                <div class="col-xl-3 col-lg-4">
+                    <!-- Below 992px this whole panel becomes a slide-in drawer (see #filter-drawer-open
+                         in the results header and .filter-drawer-* rules in css/custom.css). Stacked in
+                         the flow it pushed the entire product grid below a screen-and-a-half of
+                         checkboxes, which is why every large fashion site puts filters behind a Filter
+                         button on narrow screens instead. -->
+                    <div class="page-single-sidebar" id="filter-panel">
+                        <div class="product-category-filter-header wow fadeInUp">
+                            <div class="product-category-filter-title">
+                                <img src="images/icon-filter.svg" alt="">
+                                <h2>Filter By</h2>
+                            </div>
+                            <div class="product-category-filter-clear-btn">
+                                <a href="#">Clear All</a>
+                            </div>
+                            <button type="button" class="filter-drawer-close" id="filter-drawer-close" aria-label="Close filters">&times;</button>
+                        </div>
+                        <div class="product-category-item-list" id="live-filter-sidebar">
+                            <!-- Skeleton, not a "Loading…" line: it reserves roughly the height the
+                                 real facets will take, so the panel doesn't collapse to one row and
+                                 then shove the page down when they arrive. Replaced wholesale by
+                                 renderSidebar(). -->
+                            <div class="facet-skeleton" aria-hidden="true">
+                                <div class="facet-skeleton-group"><span class="facet-skeleton-title"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span></div>
+                                <div class="facet-skeleton-group"><span class="facet-skeleton-title"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span></div>
+                                <div class="facet-skeleton-group"><span class="facet-skeleton-title"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span></div>
+                                <div class="facet-skeleton-group"><span class="facet-skeleton-title"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span><span class="facet-skeleton-row"></span></div>
+                            </div>
+                            <span class="sr-only">Loading filters…</span>
+                        </div>
+                        <div class="filter-drawer-footer">
+                            <button type="button" class="filter-drawer-apply" id="filter-drawer-apply">Show results</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="filter-drawer-backdrop" id="filter-drawer-backdrop" hidden></div>
+
+                <div class="col-xl-9 col-lg-8">
+                    <div class="col-xl-9 col-lg-8">
+                        <div class="product-item-list-box">
+                            <div class="product-category-filter-header wow fadeInUp">
+                                <div class="product-category-filter-title">
+                                    <nav class="wow fadeInUp">
+                                        <ol class="breadcrumb" id="products-heading">
+                                            <li class="breadcrumb-item"><a href="/">Home</a></li>
+                                            <li class="breadcrumb-item active" aria-current="page">All Products</li>
+                                        </ol>
+                                    </nav>
+                                </div>
+                                <div class="product-category-result-info">
+                                    <button type="button" class="filter-drawer-open" id="filter-drawer-open">
+                                        <img src="images/icon-filter.svg" alt="">
+                                        <span>Filter</span>
+                                        <span class="filter-drawer-open-count" id="filter-drawer-open-count"></span>
+                                    </button>
+                                    <!-- Filled with "N of M products" once /products responds.
+                                         Was four hardcoded href="#" page numbers (1, 6, 11, 15)
+                                         that flashed on every load before the real count
+                                         replaced them. -->
+                                    <div class="product-category-result-pagination"></div>
+                                    <div class="product-category-sorting-list">
+                                        <!-- Each value is the ?sort= the API takes, so there is no lookup table
+                                             between the two to fall out of step. The old list offered Popularity,
+                                             Best Sellers and Trending, which nothing mapped to and nothing could
+                                             compute: picking one silently returned newest-first. -->
+                                        <select name="sorting_list" class="form-control form-select" id="sorting_list">
+                                            <option value="">Newest First</option>
+                                            <option value="price_asc">Price: Low to High</option>
+                                            <option value="price_desc">Price: High to Low</option>
+                                            <option value="rating_desc">Customer Rating</option>
+                                            <option value="reviews_desc">Most Reviewed</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="product-item-boxes" id="live-product-list">
+                                <p class="wow fadeInUp">Loading products…</p>
+                            </div>
+
+                            <script src="js/route-params.js"></script>
+                            <!-- Must load BEFORE the inline script below, not with the rest of the
+                                 bundle at the foot of the page: this script starts fetching as soon
+                                 as the parser reaches it, and both priceBuckets() and productCard()
+                                 call EllroaCurrency.format() from inside those responses. -->
+                            <script src="js/currency.js"></script>
+                            <script>
+                                (function () {
+                                    var API_BASE = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+                                        ? 'http://localhost:4000/api/public'
+                                        : 'https://saint-roman-main.onrender.com/api/public';
+                                    var listEl = document.getElementById('live-product-list');
+                                    var sidebarEl = document.getElementById('live-filter-sidebar');
+                                    var headingEl = document.getElementById('products-heading');
+                                    var paginationEl = document.querySelector('.product-category-result-pagination');
+                                    // .product-learn-more-btn sits later in the page than this inline script, so
+                                    // querying for it here (like the elements above) would always return null —
+                                    // this script runs synchronously the moment the parser reaches it, before the
+                                    // rest of the body is parsed. Re-queried once the full DOM exists instead (see
+                                    // DOMContentLoaded below), which is also where its click handler gets attached.
+                                    var loadMoreLink = null;
+                                    var sortEl = document.getElementById('sorting_list');
+
+                                    var PAGE_SIZE = 12;
+
+                                    // Query params reflect the full filter/sort/pagination state (not just
+                                    // category/tag, which live in the path instead) so a shared or bookmarked
+                                    // products URL reproduces exactly what was on screen — same idea as Amazon's
+                                    // /s?rh=...&sort=... or Flipkart's /pr?sid=...&sort=... search/listing URLs.
+                                    var initialParams = new URLSearchParams(window.location.search);
+                                    var initialCategory = SaintRomanRoute.param(/^\/category\/([^/?#]+)/, 'category');
+                                    var initialTag = SaintRomanRoute.param(/^\/tag\/([^/?#]+)/, 'tag');
+                                    var initialOffset = parseInt(initialParams.get('page'), 10);
+                                    var state = {
+                                        category: initialCategory || null,
+                                        tags: (initialTag || '').split(',').filter(Boolean),
+                                        colors: (initialParams.get('color') || '').split(',').filter(Boolean),
+                                        // ?q= is what the header search box submits (GET /products?q=…).
+                                        // It is a filter like any other here, so it survives sorting,
+                                        // pagination and facet changes instead of being lost on the
+                                        // first click after searching.
+                                        q: (initialParams.get('q') || '').trim() || null,
+                                        sort: initialParams.get('sort') || null,
+                                        price: (initialParams.get('price_min') || initialParams.get('price_max'))
+                                            ? (initialParams.get('price_min') || '') + '-' + (initialParams.get('price_max') || '')
+                                            : null,
+                                        offset: isNaN(initialOffset) ? 0 : Math.max(0, initialOffset) * PAGE_SIZE,
+                                    };
+
+                                    var facets = null;
+                                    var openSections = {};
+                                    // Which capped groups the shopper has expanded via "+ N more".
+                                    var expandedSections = {};
+                                    var total = 0;
+                                    var appending = false;
+
+                                    // Shared with products-hero-dynamic.js (js/route-params.js) so the
+                                    // slug fallback reads the same everywhere — notably "women-s-fashion"
+                                    // as "Women's Fashion", not "Women S Fashion".
+                                    function readableLabel(str) {
+                                        return SaintRomanRoute.label(str);
+                                    }
+
+                                    // Small swatch dot next to each Color checkbox (Zivame/M&S/H&M-style) so colors
+                                    // are recognizable at a glance instead of reading as plain text in a long list.
+                                    // Falls back to a neutral gray dot for anything not in this list.
+                                    var COLOR_SWATCHES = {
+                                        white: '#ffffff', black: '#111111', grey: '#9e9e9e', gray: '#9e9e9e',
+                                        navy: '#1b2a4a', blue: '#2b5a9e', peach: '#ffcba4', red: '#c0392b',
+                                        pink: '#e391b0', green: '#3a7d44', beige: '#d8c3a5', brown: '#7b4b2a',
+                                        yellow: '#e8c547', orange: '#e07a3a', purple: '#6c4a8e', maroon: '#6e1e2d',
+                                        cream: '#f2e6cf', olive: '#6b6b3a', gold: '#c9a227', silver: '#c0c0c0'
+                                    };
+
+                                    function colorSwatch(name, cls) {
+                                        var hex = COLOR_SWATCHES[String(name).trim().toLowerCase()] || '#e5e5e5';
+                                        return '<span class="' + (cls || 'facet-color-swatch') + '" style="background-color:' + hex + '" aria-hidden="true"></span>';
+                                    }
+
+                                    function esc(v) {
+                                        return String(v == null ? '' : v)
+                                            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+                                    }
+
+                                    // ── Facet presentation ───────────────────────────────────────────
+                                    // A fully-expanded checkbox column per group is what makes a filter
+                                    // sidebar unusable: against a real catalogue this ran to ~2,100px over
+                                    // 45 rows, so Color alone pushed Size below the fold and the sticky
+                                    // sidebar had nothing left to stick. Large fashion retailers cap each
+                                    // group and reveal the rest on demand (Myntra "+12 more", ASOS/H&M
+                                    // "Show more"), and render color/size as swatch and pill grids rather
+                                    // than one option per line — shorter, and far faster to scan.
+                                    var FACET_CAPS = { Collection: 6, Color: 12 };
+
+                                    // Price was the one filter the sidebar never offered, even though
+                                    // /facets already returns the live price_range and /products already
+                                    // accepts price_min/price_max. Rendered as a few preset bands over the
+                                    // catalogue's real spread (Myntra/Flipkart-style "Under X", "X - Y",
+                                    // "Y & above") rather than a dual-handle slider: no extra dependency,
+                                    // and far easier to hit on a phone.
+                                    function priceBuckets(range) {
+                                        var min = Math.floor(Number(range && range.min) || 0);
+                                        var max = Math.ceil(Number(range && range.max) || 0);
+                                        if (!(max > min)) return [];
+                                        var step = (max - min) / 4;
+                                        var round = step > 2000 ? 1000 : step > 500 ? 500 : step > 100 ? 100 : 50;
+                                        var bounds = [min];
+                                        for (var i = 1; i < 4; i++) {
+                                            var e = Math.round((min + step * i) / round) * round;
+                                            if (e > bounds[bounds.length - 1] && e < max) bounds.push(e);
+                                        }
+                                        bounds.push(max);
+                                        var out = [];
+                                        for (var j = 0; j < bounds.length - 1; j++) {
+                                            var lo = bounds[j], hi = bounds[j + 1];
+                                            var isFirst = j === 0, isLast = j === bounds.length - 2;
+                                            out.push({
+                                                value: (isFirst ? '' : lo) + '-' + (isLast ? '' : hi),
+                                                label: isFirst ? 'Under ' + EllroaCurrency.format(hi)
+                                                    : isLast ? EllroaCurrency.format(lo) + ' & above'
+                                                        : EllroaCurrency.format(lo) + ' – ' + EllroaCurrency.format(hi)
+                                            });
+                                        }
+                                        return out.length > 1 ? out : [];
+                                    }
+
+                                    function priceLabel(value) {
+                                        var match = priceBuckets(facets && facets.price_range).filter(function (b) { return b.value === value; })[0];
+                                        if (match) return match.label;
+                                        // A bookmarked or hand-edited ?price_min/?price_max need not line up with
+                                        // the bands generated for the current result set — describe the range it
+                                        // actually asks for rather than falling back to a bare "Price" chip.
+                                        var p = priceParams(value);
+                                        if (p.min && p.max) return EllroaCurrency.format(p.min) + ' – ' + EllroaCurrency.format(p.max);
+                                        if (p.max) return 'Under ' + EllroaCurrency.format(p.max);
+                                        if (p.min) return EllroaCurrency.format(p.min) + ' & above';
+                                        return 'Any Price';
+                                    }
+
+                                    function priceParams(value) {
+                                        var parts = String(value || '').split('-');
+                                        return { min: parts[0] || null, max: parts[1] || null };
+                                    }
+
+                                    function categoryLabel(slug) {
+                                        var match = facets && facets.categories && facets.categories.filter(function (c) { return c.slug === slug; })[0];
+                                        return match ? match.name : readableLabel(slug);
+                                    }
+
+                                    // ── Applied-filter chips ─────────────────────────────────────────
+                                    // "Clear All" alone forces you to hunt back up a 2,000px column to find
+                                    // which boxes are ticked. Every major fashion site keeps the active
+                                    // selection visible as removable chips at the top of the panel, so one
+                                    // filter can be dropped without resetting the rest.
+                                    function appliedFilters() {
+                                        var out = [];
+                                        if (state.q) out.push({ key: 'q', value: state.q, label: 'Search: \u201c' + state.q + '\u201d' });
+                                        if (state.category) out.push({ key: 'category', value: state.category, label: categoryLabel(state.category) });
+                                        if (state.price) out.push({ key: 'price', value: state.price, label: priceLabel(state.price) });
+                                        state.tags.forEach(function (t) { out.push({ key: 'tags', value: t, label: readableLabel(t) }); });
+                                        state.colors.forEach(function (c) { out.push({ key: 'colors', value: c, label: c }); });
+                                        return out;
+                                    }
+
+                                    function chipsMarkup() {
+                                        var applied = appliedFilters();
+                                        if (!applied.length) return '';
+                                        return '<div class="facet-applied">' +
+                                            '<div class="facet-applied-head"><span>' + applied.length + ' filter' + (applied.length > 1 ? 's' : '') + ' applied</span>' +
+                                            '<button type="button" class="facet-applied-clear" data-facet-clear="1">Clear all</button></div>' +
+                                            '<ul class="facet-chip-list">' + applied.map(function (f) {
+                                                return '<li><button type="button" class="facet-chip" data-chip-key="' + esc(f.key) + '" data-chip-value="' + esc(f.value) + '">' +
+                                                    '<span>' + esc(f.label) + '</span>' +
+                                                    '<span class="facet-chip-x" aria-hidden="true">&times;</span>' +
+                                                    '<span class="sr-only">Remove filter ' + esc(f.label) + '</span>' +
+                                                    '</button></li>';
+                                            }).join('') + '</ul></div>';
+                                    }
+
+                                    function renderChips() {
+                                        var host = document.getElementById('facet-applied-host');
+                                        if (host) host.innerHTML = chipsMarkup();
+                                    }
+
+                                    // ── Group renderers ──────────────────────────────────────────────
+                                    function optionRow(type, group, value, labelHtml, countHtml, checked, isEmpty) {
+                                        var id = (group + '-' + value).replace(/[^a-zA-Z0-9_-]/g, '_');
+                                        var nameAttr = type === 'radio' ? ' name="facet-' + group + '"' : '';
+                                        // Still clickable, just muted. A zero here means "nothing matches this
+                                        // ALONGSIDE your other filters" — picking it is a perfectly reasonable
+                                        // way to change direction, so it must not be disabled.
+                                        return '<li' + (isEmpty ? ' class="is-empty"' : '') + '><input type="' + type + '" id="' + id + '"' + nameAttr +
+                                            ' data-filter="' + group + '" data-value="' + esc(value) + '"' + (checked ? ' checked' : '') + '>' +
+                                            '<label for="' + id + '">' + labelHtml + countHtml + '</label></li>';
+                                    }
+
+                                    function countHtml(n) {
+                                        return n == null ? '' : ' <span class="facet-count">(' + n + ')</span>';
+                                    }
+
+                                    // Single-select groups are radios, not checkboxes. The old sidebar drew
+                                    // Categories as checkboxes and then silently unticked the siblings on
+                                    // change — a control that looks multi-select, behaves single-select and
+                                    // announces itself wrongly to a screen reader.
+                                    function renderCategories(items) {
+                                        return '<ul>' +
+                                            optionRow('radio', 'category', '', 'All Categories', '', !state.category) +
+                                            items.map(function (c) {
+                                                return optionRow('radio', 'category', c.slug, esc(c.name), countHtml(c.count), state.category === c.slug, !c.count);
+                                            }).join('') + '</ul>';
+                                    }
+
+                                    function renderPrice(items) {
+                                        return '<ul>' +
+                                            optionRow('radio', 'price', '', 'Any Price', '', !state.price) +
+                                            items.map(function (b) {
+                                                return optionRow('radio', 'price', b.value, esc(b.label), '', state.price === b.value);
+                                            }).join('') + '</ul>';
+                                    }
+
+                                    function renderChecks(group, valueKey, labelFn) {
+                                        return function (items) {
+                                            return '<ul>' + items.map(function (item) {
+                                                var value = item[valueKey];
+                                                return optionRow('checkbox', group, value, labelFn(item), countHtml(item.count), state[group].indexOf(value) !== -1, !item.count);
+                                            }).join('') + '</ul>';
+                                        };
+                                    }
+
+                                    function renderSwatches(items) {
+                                        return '<ul class="facet-swatch-grid">' + items.map(function (item) {
+                                            var id = ('colors-' + item.value).replace(/[^a-zA-Z0-9_-]/g, '_');
+                                            return '<li' + (item.count ? '' : ' class="is-empty"') + '><input type="checkbox" id="' + id + '" data-filter="colors" data-value="' + esc(item.value) + '"' +
+                                                (state.colors.indexOf(item.value) !== -1 ? ' checked' : '') + '>' +
+                                                '<label for="' + id + '" title="' + esc(item.value) + ' (' + item.count + ')">' +
+                                                colorSwatch(item.value, 'facet-swatch-dot') +
+                                                '<span class="facet-swatch-name">' + esc(item.value) + '</span>' +
+                                                '</label></li>';
+                                        }).join('') + '</ul>';
+                                    }
+
+                                    function facetGroup(title, items, render, minItems) {
+                                        // A group with nothing to choose between filters nothing — one option
+                                        // that every product in view already matches is pure noise, so the
+                                        // whole group is dropped rather than rendered as a dead checkbox.
+                                        // Categories and Price prepend their own "All"/"Any" row, so one real
+                                        // value is already a choice between two — and when a combination
+                                        // matches nothing, that single sibling category is exactly the control
+                                        // the shopper needs to get out.
+                                        if (!items || items.length < (minItems || 2)) return '';
+                                        var cap = FACET_CAPS[title] || 0;
+                                        var expanded = expandedSections[title] === true;
+                                        var visible = (cap && !expanded) ? items.slice(0, cap) : items;
+                                        var hidden = items.length - visible.length;
+                                        var more = '';
+                                        if (cap && (hidden > 0 || expanded)) {
+                                            more = '<button type="button" class="facet-more" data-facet-more="' + esc(title) + '">' +
+                                                (expanded ? 'Show less' : '+ ' + hidden + ' more') + '</button>';
+                                        }
+                                        // No "wow" class here: WOW.js only scans the page once, at
+                                        // DOMContentLoaded, for elements to hide-then-reveal on scroll.
+                                        // These groups render later, after the /facets response comes
+                                        // back, so WOW's MutationObserver picks them up as newly-added
+                                        // "wow" elements and holds them at opacity:0 until the next
+                                        // scroll/resize check decides they're in view — which is why
+                                        // they only appeared once you scrolled. No fashion site animates
+                                        // its own filter panel in on scroll, so it just renders plainly.
+                                        return '<div class="product-category-item' + (openSections[title] === false ? ' collapsed' : '') + '">' +
+                                            '<h2 class="product-category-item-title" data-toggle-section="' + esc(title) + '">' + title + '</h2>' +
+                                            '<div class="facet-body">' + render(visible) + more + '</div>' +
+                                            '</div>';
+                                    }
+
+                                    function renderSidebar() {
+                                        if (!facets) return;
+
+                                        sidebarEl.innerHTML =
+                                            '<div id="facet-applied-host">' + chipsMarkup() + '</div>' +
+                                            facetGroup('Categories', facets.categories, renderCategories, 1) +
+                                            facetGroup('Price', priceBuckets(facets.price_range), renderPrice, 1) +
+                                            facetGroup('Collection', facets.tags, renderChecks('tags', 'tag', function (i) { return esc(readableLabel(i.tag)); })) +
+                                            facetGroup('Color', facets.colors, renderSwatches);
+                                    }
+
+                                    function syncInputsFromState() {
+                                        sidebarEl.querySelectorAll('input[data-filter]').forEach(function (box) {
+                                            var key = box.getAttribute('data-filter');
+                                            var value = box.getAttribute('data-value');
+                                            if (key === 'category') box.checked = (state.category || '') === value;
+                                            else if (key === 'price') box.checked = (state.price || '') === value;
+                                            else box.checked = state[key].indexOf(value) !== -1;
+                                        });
+                                    }
+
+                                    function afterFilterChange(rescopeFacets) {
+                                        state.offset = 0;
+                                        syncUrl();
+                                        renderChips();
+                                        refreshDrawerCounts();
+                                        if (rescopeFacets) loadFacets();
+                                        loadProducts(false);
+                                    }
+
+                                    // One delegated listener on the panel instead of re-binding every row
+                                    // on each render — the markup is rebuilt whenever facets rescope, and
+                                    // per-row listeners silently leak across those rebuilds.
+                                    sidebarEl.addEventListener('change', function (e) {
+                                        var box = e.target.closest ? e.target.closest('input[data-filter]') : null;
+                                        if (!box) return;
+                                        var key = box.getAttribute('data-filter');
+                                        var value = box.getAttribute('data-value');
+                                        if (key === 'category') {
+                                            state.category = value || null;
+                                            afterFilterChange(true);
+                                        } else if (key === 'price') {
+                                            state.price = value || null;
+                                            afterFilterChange(false);
+                                        } else {
+                                            var arr = state[key];
+                                            var idx = arr.indexOf(value);
+                                            if (box.checked && idx === -1) arr.push(value);
+                                            if (!box.checked && idx !== -1) arr.splice(idx, 1);
+                                            afterFilterChange(key === 'tags');
+                                        }
+                                    });
+
+                                    sidebarEl.addEventListener('click', function (e) {
+                                        var target = e.target.closest ? e.target : null;
+                                        if (!target) return;
+
+                                        var chip = target.closest('[data-chip-key]');
+                                        if (chip) {
+                                            var ck = chip.getAttribute('data-chip-key');
+                                            var cv = chip.getAttribute('data-chip-value');
+                                            if (ck === 'category') state.category = null;
+                                            else if (ck === 'price') state.price = null;
+                                            else if (ck === 'q') { state.q = null; setSearchBox(''); }
+                                            else {
+                                                var i = state[ck].indexOf(cv);
+                                                if (i !== -1) state[ck].splice(i, 1);
+                                            }
+                                            syncInputsFromState();
+                                            afterFilterChange(ck === 'category' || ck === 'tags');
+                                            return;
+                                        }
+
+                                        if (target.closest('[data-facet-clear]')) {
+                                            resetAllFilters();
+                                            return;
+                                        }
+
+                                        var more = target.closest('[data-facet-more]');
+                                        if (more) {
+                                            var g = more.getAttribute('data-facet-more');
+                                            expandedSections[g] = !expandedSections[g];
+                                            renderSidebar();
+                                            return;
+                                        }
+
+                                        var titleEl = target.closest('.product-category-item-title');
+                                        if (titleEl) {
+                                            var sectionKey = titleEl.getAttribute('data-toggle-section');
+                                            var itemEl = titleEl.closest('.product-category-item');
+                                            openSections[sectionKey] = !itemEl.classList.toggle('collapsed');
+                                        }
+                                    });
+
+                                                                        // Keeps the address bar meaningful as filters change — category
+                                    // (single-select) and a lone tag become the pretty path itself
+                                    // (/category/<slug>, /tag/<tag>), same shape as the links that
+                                    // land here in the first place; anything that can't be a single
+                                    // path segment (multiple tags, colors) stays a query param
+                                    // layered on top, same as ?coupon= already does.
+                                    function syncUrl() {
+                                        var pathname = '/products';
+                                        var params = new URLSearchParams();
+
+                                        if (state.category) {
+                                            pathname = '/category/' + encodeURIComponent(state.category);
+                                            if (state.tags.length) params.set('tag', state.tags.join(','));
+                                        } else if (state.tags.length === 1) {
+                                            pathname = '/tag/' + encodeURIComponent(state.tags[0]);
+                                        } else if (state.tags.length > 1) {
+                                            params.set('tag', state.tags.join(','));
+                                        }
+
+                                        if (state.colors.length) params.set('color', state.colors.join(','));
+                                        if (state.price) {
+                                            var pr = priceParams(state.price);
+                                            if (pr.min) params.set('price_min', pr.min);
+                                            if (pr.max) params.set('price_max', pr.max);
+                                        }
+                                        if (state.q) params.set('q', state.q);
+                                        if (state.sort) params.set('sort', state.sort);
+                                        if (state.offset > 0) params.set('page', Math.floor(state.offset / PAGE_SIZE) + 1);
+
+                                        var qs = params.toString();
+                                        var newUrl = pathname + (qs ? '?' + qs : '');
+                                        window.history.replaceState(null, '', newUrl);
+                                    }
+
+                                    // Only the two things that are actually a *place* (a category page,
+                                    // or the single-tag landing page /tag/<slug>) belong in the trail —
+                                    // same as Myntra/ASOS/H&M, whose breadcrumb is the fixed path you
+                                    // navigated (Home > Women > Dresses) and never grows with whatever
+                                    // you happen to have ticked. Price, colour and extra tags are
+                                    // refinements on top of that page, not places of their own, so they
+                                    // never belonged here — they're already surfaced as removable chips
+                                    // by chipsMarkup()/appliedFilters() above. Cramming all of it into
+                                    // the breadcrumb instead just produced a multi-line wall of text
+                                    // ("Home / Women's Fashion / New Arrival / Best Seller / Blue / Grey
+                                    // / Peach / Black") that duplicated those chips and crowded the
+                                    // "N of M products" / sort controls beside it.
+                                    function activeFilterCrumbs() {
+                                        if (state.category) {
+                                            return [{ label: categoryLabel(state.category), href: '/category/' + encodeURIComponent(state.category) }];
+                                        }
+                                        if (state.tags.length === 1) {
+                                            return [{ label: readableLabel(state.tags[0]) }];
+                                        }
+                                        return [];
+                                    }
+
+                                    // Renders the results heading as a breadcrumb trail (Home / Men's Fashion)
+                                    // instead of a plain "Showing results for X, Y" sentence.
+                                    // The page heading names the same place the breadcrumb ends on,
+                                    // so /category/women-s-fashion gets <h1>Women's Fashion</h1>
+                                    // rather than one fixed title for every listing.
+                                    function renderPageTitle(hasFilters) {
+                                        var titleEl = document.getElementById('products-title');
+                                        if (!titleEl) return;
+                                        var trail = hasFilters ? activeFilterCrumbs() : [];
+                                        titleEl.textContent = trail.length ? trail[trail.length - 1].label : 'All Products';
+                                        document.title = titleEl.textContent + ' - Saint Roman';
+                                    }
+
+                                    function renderResultsBreadcrumb(hasFilters) {
+                                        renderPageTitle(hasFilters);
+                                        var trail = hasFilters ? activeFilterCrumbs() : [];
+                                        var crumbs = [{ label: 'Home', href: '/' }].concat(trail.length ? trail : [{ label: 'All Products' }]);
+                                        return crumbs.map(function (crumb, i) {
+                                            var isLast = i === crumbs.length - 1;
+                                            if (isLast || !crumb.href) {
+                                                var activeAttrs = isLast ? ' aria-current="page"' : '';
+                                                return '<li class="breadcrumb-item' + (isLast ? ' active' : '') + '"' + activeAttrs + '>' + crumb.label + '</li>';
+                                            }
+                                            return '<li class="breadcrumb-item"><a href="' + crumb.href + '">' + crumb.label + '</a></li>';
+                                        }).join('');
+                                    }
+
+                                    function productCard(product) {
+                                        var price = EllroaCurrency.format(product.base_price);
+                                        var compareAt = product.compare_at_price
+                                            ? '<span>' + EllroaCurrency.format(product.compare_at_price) + '</span>'
+                                            : '';
+                                        var detailUrl = '/product/' + encodeURIComponent(product.slug);
+                                        var imgSrc = product.image_url || 'images/product-image-1.png';
+                                        // Zivame-style aggregate badge ("4.3 ★ (12)") instead of a row of 5 static
+                                        // stars — collapses to nothing (.product-item-rating:empty, css/custom.css)
+                                        // when the product has no reviews yet.
+                                        var rating = product.rating_count
+                                            ? product.rating_avg + ' <i class="fa-solid fa-star"></i> <span>(' + product.rating_count + ')</span>'
+                                            : '';
+                                        return (
+                                            // Same reasoning as facetGroup() above: these cards render after
+                                            // the /products response lands, past WOW.js's one-time scan, so a
+                                            // "wow" class here just means "stay invisible until the shopper
+                                            // scrolls" instead of "animate in once, on load".
+                                            '<div class="product-item">' +
+                                            '  <div class="product-item-header">' +
+                                            '    <div class="product-item-image">' +
+                                            '      <a href="' + detailUrl + '">' +
+                                            '        <figure><img src="' + imgSrc + '" alt="' + product.name + '"></figure>' +
+                                            '      </a>' +
+                                            '    </div>' +
+                                            '    <span class="product-item-rating">' + rating + '</span>' +
+                                            '  </div>' +
+                                            '  <div class="product-item-body">' +
+                                            '    <div class="product-item-content">' +
+                                            '      <h2 class="product-item-title"><a href="' + detailUrl + '">' + product.name + '</a></h2>' +
+                                            '    </div>' +
+                                            '    <div class="product-item-price"><h3>' + price + ' ' + compareAt + '</h3></div>' +
+                                            '  </div>' +
+                                            '</div>'
+                                        );
+                                    }
+
+                                    function loadProducts(append) {
+                                        appending = append;
+                                        var params = new URLSearchParams();
+                                        if (state.q) params.set('q', state.q);
+                                        if (state.category) params.set('category', state.category);
+                                        if (state.tags.length) params.set('tag', state.tags.join(','));
+                                        if (state.colors.length) params.set('color', state.colors.join(','));
+                                        if (state.price) {
+                                            var prq = priceParams(state.price);
+                                            if (prq.min) params.set('price_min', prq.min);
+                                            if (prq.max) params.set('price_max', prq.max);
+                                        }
+                                        if (state.sort) params.set('sort', state.sort);
+                                        params.set('limit', PAGE_SIZE);
+                                        params.set('offset', state.offset);
+
+                                        if (!append) listEl.innerHTML = '<p class="wow fadeInUp">Loading products…</p>';
+
+                                        fetch(API_BASE + '/products?' + params.toString())
+                                            .then(function (res) { return res.json(); })
+                                            .then(function (data) {
+                                                var products = data.products || [];
+                                                total = data.total || 0;
+
+                                                var hasFilters = state.q || state.category || state.tags.length || state.colors.length || state.price;
+                                                if (headingEl) {
+                                                    headingEl.innerHTML = renderResultsBreadcrumb(hasFilters);
+                                                }
+
+                                                if (products.length === 0 && !append) {
+                                                    // A bare "no products" line is a dead end: it says what failed
+                                                    // and nothing about how to recover. Name the filters that are
+                                                    // responsible and put the ways out — drop the last one, or
+                                                    // clear them all — in the message itself.
+                                                    if (hasFilters) {
+                                                        var applied = appliedFilters();
+                                                        var last = applied[applied.length - 1];
+                                                        listEl.innerHTML =
+                                                            '<div class="products-empty">' +
+                                                            '<h3>No products match these filters</h3>' +
+                                                            '<p>Nothing in the catalogue matches ' +
+                                                            applied.map(function (f) { return '<strong>' + esc(f.label) + '</strong>'; }).join(' + ') +
+                                                            ' together. Try widening one of them.</p>' +
+                                                            '<div class="products-empty-actions">' +
+                                                            (applied.length > 1
+                                                                ? '<button type="button" class="products-empty-btn" data-empty-drop="' + esc(last.key) + '" data-empty-value="' + esc(last.value) + '">Remove &ldquo;' + esc(last.label) + '&rdquo;</button>'
+                                                                : '') +
+                                                            '<button type="button" class="products-empty-btn is-ghost" data-empty-clear="1">Clear all filters</button>' +
+                                                            '</div></div>';
+                                                    } else {
+                                                        listEl.innerHTML = '<div class="products-empty"><h3>No products available right now</h3>' +
+                                                            '<p>Please check back shortly.</p></div>';
+                                                    }
+                                                } else {
+                                                    var html = products.map(productCard).join('');
+                                                    listEl.innerHTML = append ? listEl.innerHTML + html : html;
+                                                }
+
+                                                refreshDrawerCounts();
+
+                                                var shown = append ? state.offset + products.length : products.length;
+                                                if (paginationEl) {
+                                                    paginationEl.innerHTML = total ? '<span>' + shown + ' of ' + total + ' products</span>' : '';
+                                                }
+                                                var loadMoreEl = loadMoreLink || document.querySelector('.product-learn-more-btn a');
+                                                if (loadMoreEl) {
+                                                    loadMoreEl.style.display = shown < total ? '' : 'none';
+                                                }
+                                            })
+                                            .catch(function (err) {
+                                                // Shoppers get a plain-language message and a way out; the raw
+                                                // error text goes to the console for us, never on the page
+                                                // ("Failed to fetch" means nothing to a customer). The pager and
+                                                // Load More are cleared too — otherwise the template's hardcoded
+                                                // "1 / 6 / 11 / 15" pager stays on screen under the error,
+                                                // implying results exist.
+                                                if (window.console && console.error) console.error('products load failed:', err);
+                                                listEl.innerHTML =
+                                                    '<div class="products-empty">' +
+                                                    '<h3>We couldn&rsquo;t load the collection</h3>' +
+                                                    '<p>Something went wrong at our end. Please check your connection and try again.</p>' +
+                                                    '<div class="products-empty-actions">' +
+                                                    '<button type="button" class="products-empty-btn" data-empty-retry="1">Try again</button>' +
+                                                    '</div></div>';
+                                                if (paginationEl) paginationEl.innerHTML = '';
+                                                var lm = loadMoreLink || document.querySelector('.product-learn-more-btn a');
+                                                if (lm) lm.style.display = 'none';
+                                            });
+                                    }
+
+                                    function setSearchBox(value) {
+                                        var box = document.getElementById('headerSearchInput');
+                                        if (box) box.value = value || '';
+                                    }
+
+                                    function resetAllFilters() {
+                                        setSearchBox('');
+                                        state = { q: null, category: null, tags: [], colors: [], sort: null, price: null, offset: 0 };
+                                        if (sortEl) sortEl.value = '';  // "Newest First"
+                                        expandedSections = {};
+                                        syncUrl();
+                                        loadFacets();
+                                        loadProducts(false);
+                                    }
+
+                                    // ── Mobile filter drawer ─────────────────────────────────────────
+                                    // Open/close only; the panel is the same DOM as the desktop sidebar, so
+                                    // nothing about the facets themselves changes between the two layouts.
+                                    var drawerPanel = document.getElementById('filter-panel');
+                                    var drawerBackdrop = document.getElementById('filter-drawer-backdrop');
+                                    var drawerOpenBtn = document.getElementById('filter-drawer-open');
+                                    var drawerCountEl = document.getElementById('filter-drawer-open-count');
+                                    var drawerApplyBtn = document.getElementById('filter-drawer-apply');
+
+                                    function setDrawer(open) {
+                                        if (!drawerPanel) return;
+                                        drawerPanel.classList.toggle('is-open', open);
+                                        if (drawerBackdrop) drawerBackdrop.hidden = !open;
+                                        document.body.classList.toggle('filter-drawer-locked', open);
+                                        if (drawerOpenBtn) drawerOpenBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+                                    }
+
+                                    if (drawerOpenBtn) drawerOpenBtn.addEventListener('click', function () { setDrawer(true); });
+                                    if (drawerBackdrop) drawerBackdrop.addEventListener('click', function () { setDrawer(false); });
+                                    if (drawerApplyBtn) drawerApplyBtn.addEventListener('click', function () { setDrawer(false); });
+                                    var drawerCloseBtn = document.getElementById('filter-drawer-close');
+                                    if (drawerCloseBtn) drawerCloseBtn.addEventListener('click', function () { setDrawer(false); });
+                                    document.addEventListener('keydown', function (e) {
+                                        if (e.key === 'Escape' && drawerPanel && drawerPanel.classList.contains('is-open')) setDrawer(false);
+                                    });
+
+                                    // Badge on the Filter button + the drawer's own "Show N results" button,
+                                    // so the active filter count and the result count are both visible
+                                    // without opening or closing the panel.
+                                    function refreshDrawerCounts() {
+                                        var n = appliedFilters().length;
+                                        if (drawerCountEl) {
+                                            drawerCountEl.textContent = n ? String(n) : '';
+                                            drawerCountEl.style.display = n ? '' : 'none';
+                                        }
+                                        if (drawerApplyBtn) {
+                                            drawerApplyBtn.textContent = total ? 'Show ' + total + ' result' + (total > 1 ? 's' : '') : 'Show results';
+                                        }
+                                    }
+
+                                    // The empty state is rendered into the product grid, so its buttons are
+                                    // handled here rather than by the sidebar's delegated listener.
+                                    listEl.addEventListener('click', function (e) {
+                                        var drop = e.target.closest ? e.target.closest('[data-empty-drop]') : null;
+                                        if (drop) {
+                                            var dk = drop.getAttribute('data-empty-drop');
+                                            var dv = drop.getAttribute('data-empty-value');
+                                            if (dk === 'category') state.category = null;
+                                            else if (dk === 'price') state.price = null;
+                                            else if (dk === 'q') { state.q = null; setSearchBox(''); }
+                                            else {
+                                                var i = state[dk].indexOf(dv);
+                                                if (i !== -1) state[dk].splice(i, 1);
+                                            }
+                                            syncInputsFromState();
+                                            afterFilterChange(dk === 'category' || dk === 'tags');
+                                            return;
+                                        }
+                                        if (e.target.closest && e.target.closest('[data-empty-clear]')) resetAllFilters();
+                                        if (e.target.closest && e.target.closest('[data-empty-retry]')) loadProducts(false);
+                                    });
+
+                                    var clearAllLink = document.querySelector('.product-category-filter-clear-btn a');
+                                    if (clearAllLink) {
+                                        clearAllLink.addEventListener('click', function (e) {
+                                            e.preventDefault();
+                                            resetAllFilters();
+                                        });
+                                    }
+
+                                    document.addEventListener('DOMContentLoaded', function () {
+                                        loadMoreLink = document.querySelector('.product-learn-more-btn a');
+                                        if (!loadMoreLink) return;
+                                        loadMoreLink.addEventListener('click', function (e) {
+                                            e.preventDefault();
+                                            state.offset += PAGE_SIZE;
+                                            syncUrl();
+                                            loadProducts(true);
+                                        });
+                                    });
+
+                                    if (sortEl) {
+                                        sortEl.addEventListener('change', function () {
+                                            state.sort = sortEl.value || null;
+                                            state.offset = 0;
+                                            syncUrl();
+                                            loadProducts(false);
+                                        });
+                                    }
+
+                                    // Color/Size/Collection options are scoped to the selected category (?category=)
+                                    // so a Men's Fashion page doesn't surface women's-only colors — re-run
+                                    // whenever category/tags change, not on every color/size tick (those stay
+                                    // multi-selectable within whatever the category already narrowed them to).
+                                    function loadFacets() {
+                                        var params = new URLSearchParams();
+                                        if (state.category) params.set('category', state.category);
+                                        if (state.tags.length) params.set('tag', state.tags.join(','));
+                                        var qs = params.toString();
+
+                                        fetch(API_BASE + '/facets' + (qs ? '?' + qs : ''))
+                                            .then(function (res) { return res.json(); })
+                                            .then(function (data) {
+                                                facets = data;
+                                                renderSidebar();
+                                                // /products and /facets race — if /products' response (which builds
+                                                // the breadcrumb) won, it ran before `facets` existed and fell back
+                                                // to title-casing the raw slug ("Women S Fashion"). Re-render now
+                                                // that the real category name is available, so it self-corrects
+                                                // regardless of which request finished first.
+                                                if (headingEl) {
+                                                    var hasFilters = state.q || state.category || state.tags.length || state.colors.length || state.price;
+                                                    headingEl.innerHTML = renderResultsBreadcrumb(hasFilters);
+                                                }
+                                            })
+                                            .catch(function () {
+                                                sidebarEl.innerHTML = '<p>Could not load filters.</p>';
+                                            });
+                                    }
+
+                                    // Reflect a restored ?sort= back into the dropdown so the UI matches the
+                                    // state a shared/bookmarked URL actually asked for. An unrecognised value
+                                    // leaves the select on "Newest First", which is what the API falls back to.
+                                    if (sortEl && state.sort) {
+                                        sortEl.value = state.sort;
+                                        if (sortEl.value !== state.sort) state.sort = null;
+                                    }
+
+                                    setSearchBox(state.q);
+                                    loadFacets();
+                                    loadProducts(false);
+
+                                    // Banners + site settings
+                                    fetch(API_BASE + '/site-content')
+                                        .then(function (res) { return res.json(); })
+                                        .then(function (data) {
+                                            var settings = data.settings || {};
+
+                                            // Compact banner cards (like homepage Best Offers)
+                                            var banners = (data.banners || []).filter(function (b) { return b.image_url; });
+                                            var heroEl = document.getElementById('live-banner-hero');
+                                            if (heroEl && banners.length > 0) {
+                                                heroEl.innerHTML = banners.map(function (b) {
+                                                    var content =
+                                                        '<div class="live-banner-content">' +
+                                                        (b.badge_text ? '<span class="live-banner-badge">' + b.badge_text + '</span>' : '') +
+                                                        '<h2>' + (b.title || '') + '</h2>' +
+                                                        (b.subtitle ? '<p>' + b.subtitle + '</p>' : '') +
+                                                        '<span class="live-banner-btn">Get Offer <span>\u2192</span></span>' +
+                                                        '</div>';
+                                                    var inner =
+                                                        '<figure><img src="' + b.image_url + '" alt="' + (b.title || '') + '"></figure>' + content;
+                                                    return b.link_url
+                                                        ? '<a class="live-banner" href="' + b.link_url + '">' + inner + '</a>'
+                                                        : '<div class="live-banner">' + inner + '</div>';
+                                                }).join('');
+                                            }
+
+                                            if (settings.announcement_text) {
+                                                document.getElementById('live-announcement').innerHTML =
+                                                    '<i class="fa-regular fa-clock"></i> ' + settings.announcement_text;
+                                            }
+                                            if (settings.footer_copyright_text) {
+                                                document.getElementById('live-footer-copyright').textContent = settings.footer_copyright_text;
+                                            }
+                                            if (settings.maintenance_mode) {
+                                                document.body.innerHTML =
+                                                    '<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center;padding:2rem;font-family:sans-serif;">' +
+                                                    '  <div><h1>We will be back soon</h1><p>The store is temporarily down for maintenance. Please check back shortly.</p></div>' +
+                                                    '</div>';
+                                            }
+                                        })
+                                        .catch(function () { });
+                                })();
+                            </script>
+
+                            <div class="product-learn-more-btn wow fadeInUp" data-wow-delay="0.2s">
+                                <a href="#" class="btn-default">Load More</a>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <!-- Page Products Section End -->
+
+        <!-- Main Footer Start -->
+        <footer class="main-footer dark-section">
+            <div class="container">
+                <div class="row">
+                    <div class="col-xl-12">
+                        <div class="footer-links-box">
+                            <div class="footer-links">
+                                <h2>Quick Links</h2>
+                                <ul>
+                                    <li><a href="/">Home</a></li>
+                                    <li><a href="/about">About us</a></li>
+                                    <li><a href="/products">Our Collection</a></li>
+                                    <li><a href="/blog">Blog</a></li>
+                                </ul>
+                            </div>
+                            <div class="footer-links">
+                                <h2>Customer Services</h2>
+                                <ul>
+                                    <li><a href="/account-dashboard">My Account</a></li>
+                                    <li><a href="/refund-return">Refund & Return</a></li>
+                                    <li><a href="/account-wishlist">Wishlist</a></li>
+                                    <li><a href="/term-condition">Terms & Conditions</a></li>
+                                <li><a href="/corporate-compliance">Corporate & Compliance</a></li>
+                                </ul>
+                            </div>
+                            <div class="footer-links">
+                                <h2>Shop Categories</h2>
+                                <ul>
+                                    <li><a href="/products">Men's Fashion</a></li>
+                                    <li><a href="/products">Women's Fashion</a></li>
+                                    <li><a href="/products">Accessories</a></li>
+                                    <li><a href="/products">Footwear</a></li>
+                                </ul>
+                            </div>
+                            <div class="footer-links footer-newsletter-box">
+                                <h2>Join the Saint Roman Club</h2>
+                                <p>Subscribe for exclusive access to pre-order drops, multi-pack savings, and launch
+                                    events.</p>
+                                <form id="newslettersForm" class="footer-newsletter-form" action="/api/public/newsletter" method="POST" novalidate>
+                                    <div class="form-group">
+                                        <input type="email" name="mail" class="form-control" id="mail"
+                                            placeholder="Enter Your E-mail *" required="">
+                                        <button type="submit" class="newsletter-btn"><i
+                                                class="fa-regular fa-paper-plane"></i></button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="col-lg-12">
+                        <div class="footer-cta-box">
+                            <div class="footer-logo">
+                                <img src="images/logo-white.svg" alt="">
+                            </div>
+                            <div class="footer-payment-options">
+                            <p class="footer-payment-note">Cash on delivery across India</p>
+                        </div>
+                        </div>
+                    </div>
+
+                    <div class="col-lg-12">
+                        <div class="footer-copyright">
+                            <div class="footer-copyright-text">
+                                <p id="live-footer-copyright">Copyright © 2026 Saint Roman Private Limited. All Rights Reserved.</p>
+                            </div>
+                            <div class="footer-social-links" data-store-social hidden>
+                            <ul></ul>
+                        </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </footer>
+        <!-- Main Footer End -->
+
+        <script src="js/jquery-3.7.1.min.js"></script>
+        <script src="js/bootstrap.min.js"></script>
+        <script src="js/validator.min.js"></script>
+        <script src="js/jquery.slicknav.js"></script>
+        <script src="js/swiper-bundle.min.js"></script>
+        <script src="js/jquery.waypoints.min.js"></script>
+        <script src="js/jquery.counterup.min.js"></script>
+        <script src="js/jquery.magnific-popup.min.js"></script>
+        <script src="js/SmoothScroll.js"></script>
+        <script src="js/isotope.min.js"></script>
+        <script src="js/parallaxie.js"></script>
+        <script src="js/gsap.min.js"></script>
+        <!-- <script src="js/magiccursor.js"></script> -->
+        <script src="js/SplitText.min.js"></script>
+        <script src="js/ScrollTrigger.min.js"></script>
+        <script src="js/jquery.mb.YTPlayer.min.js"></script>
+        <script src="js/wow.min.js"></script>
+        <script src="js/function.js"></script>
+        <script src="js/products-hero-dynamic.js"></script>
+        <script src="js/mega-menu-dynamic.js"></script>
+    <script src="js/newsletter.js"></script>
+    <script src="js/store-contact.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="zxx">
+
+<head>
+    <base href="/">
+    <!-- Meta -->
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+    <meta name="description" content="">
+    <meta name="keywords" content="">
+    <meta name="author" content="Awaiken">
+    <!-- Page Title -->
+    <title>Checkout | Saint Roman</title>
+    <!-- Favicon Icon -->
+    <link rel="shortcut icon" type="image/x-icon" href="images/favicon.png">
+    <!-- Custom Fonts Css-->
+    <link href="css/fonts.css" rel="stylesheet" media="screen">
+    <!-- Bootstrap Css -->
+    <link href="css/bootstrap.min.css" rel="stylesheet" media="screen">
+    <!-- SlickNav Css -->
+    <link href="css/slicknav.min.css" rel="stylesheet">
+    <!-- Swiper Css -->
+    <link rel="stylesheet" href="css/swiper-bundle.min.css">
+    <!-- Font Awesome Icon Css-->
+    <link href="css/all.min.css" rel="stylesheet" media="screen">
+    <!-- Animated Css -->
+    <link href="css/animate.css" rel="stylesheet">
+    <!-- Magnific Popup Core Css File -->
+    <link rel="stylesheet" href="css/magnific-popup.css">
+    <!-- Mouse Cursor Css File -->
+    <!-- <link rel="stylesheet" href="css/mousecursor.css"> -->
+    <!-- Main Custom Css -->
+    <link href="css/custom.css" rel="stylesheet" media="screen">
+</head>
+
+<body>
+
+    <!-- Preloader Start -->
+    <div class="preloader">
+        <div class="loading-container">
+            <div class="loading-outer-ring"></div><svg class="loading-ring" viewBox="0 0 120 120" width="120" height="120"><circle class="loading-ring-track" cx="60" cy="60" r="56"></circle></svg>
+            <div id="loading-icon"><img src="images/loader.svg" alt=""></div>
+        </div>
+    </div>
+    <!-- Preloader End -->
+
+    <!-- Checkout Header Start -->
+    <!-- A checkout page is the one page where every other link is a way to lose the order,
+         so the mega-menu, the product search, the account/wishlist icons, the announcement
+         bar and the parallax page banner are all gone. What's left is the logo (home), a
+         way back to the cart, and the page title. -->
+    <header class="checkout-header">
+        <div class="container">
+            <div class="checkout-header-inner">
+                <a class="checkout-header-logo" href="./">
+                    <img src="images/logo.svg" alt="Saint Roman">
+                </a>
+                <p class="checkout-header-secure"><i class="fa-solid fa-lock"></i> Secure checkout</p>
+                <a class="checkout-header-back" href="/cart">
+                    <i class="fa-solid fa-chevron-left"></i> Back to cart
+                </a>
+            </div>
+        </div>
+    </header>
+    <!-- Checkout Header End -->
+
+    <!-- Checkout Page Title Start -->
+    <div class="checkout-page-title">
+        <div class="container">
+            <h1>Checkout</h1>
+            <p>Cash on delivery &middot; free delivery across India</p>
+        </div>
+    </div>
+    <!-- Checkout Page Title End -->
+
+
+    <!-- Page Checkout Start -->
+    <div class="page-checkout">
+        <div class="container">
+            <form action="#" id="checkout-form">
+                <div class="row">
+                    <div class="col-xl-7">
+                        <!-- Checkout Form Box Start -->
+                        <div class="checkout-form-box">
+                            <!-- No customer accounts yet (public.js is unauthenticated, no login system) —
+                                 the "returning customer" login box from the original template is removed
+                                 rather than left as dead, non-functional UI. -->
+
+                            <!-- Checkout Bill Address Box Start -->
+                            <div class="checkout-bill-address-box wow fadeInUp" data-wow-delay="0.2s">
+                                <!-- Checkout Bill Address Title Start -->
+                                <div class="checkout-bill-address-title">
+                                    <h2>Delivery address</h2>
+                                    <p class="checkout-ship-note">We currently deliver within India only.</p>
+                                </div>
+                                <!-- Checkout Bill Address Title End -->
+
+                                <!-- Checkout Bill Address Form Start -->
+                                <!-- Rebuilt for Indian addresses. What changed and why:
+                                     - "District" was a four-option dropdown (Delhi, Ahmedabad,
+                                       Bengaluru, Mumbai), so anyone outside those four could not
+                                       complete an order at all. It is now a State select covering
+                                       all 28 states and 8 union territories.
+                                     - "Country / Region" offered India, China and USA while the
+                                       store only ships within India and only takes cash on
+                                       delivery. It is now a fixed hidden value.
+                                     - "Company name" is clutter on a direct-to-consumer order.
+                                     - "Ship to a different address?" did nothing: the page only
+                                       ever collected and submitted one address.
+                                     - Field order follows how an Indian address is actually
+                                       written and entered: PIN code before city and state.
+                                     - Phone and PIN code get numeric keypads and real patterns. -->
+                                <div class="checkout-bill-address-form">
+                                    <div class="row">
+                                        <input type="hidden" name="country" id="country" value="India">
+
+                                        <div class="form-group col-md-6">
+                                            <label for="fname">First name *</label>
+                                            <input type="text" name="fname" class="form-control" id="fname"
+                                                autocomplete="given-name" placeholder="Enter first name" required>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-md-6">
+                                            <label for="lname">Last name *</label>
+                                            <input type="text" name="lname" class="form-control" id="lname"
+                                                autocomplete="family-name" placeholder="Enter last name" required>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-md-6">
+                                            <label for="phone">Mobile number *</label>
+                                            <input type="tel" name="phone" class="form-control" id="phone"
+                                                autocomplete="tel-national" inputmode="numeric" maxlength="10"
+                                                pattern="[6-9][0-9]{9}"
+                                                title="Enter a 10-digit Indian mobile number"
+                                                placeholder="10-digit mobile number" required>
+                                            <small class="form-hint">The courier calls this number before delivery.</small>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-md-6">
+                                            <label for="email">Email address *</label>
+                                            <input type="email" name="email" class="form-control" id="email"
+                                                autocomplete="email" placeholder="Enter e-mail" required>
+                                            <small class="form-hint">Your order confirmation goes here.</small>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-lg-12">
+                                            <label for="address">Flat, house no., building, street, area *</label>
+                                            <input type="text" name="address" class="form-control" id="address"
+                                                autocomplete="street-address" placeholder="e.g. 402, Sunrise Apartments, MG Road" required>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-lg-12">
+                                            <label for="landmark">Landmark (optional)</label>
+                                            <input type="text" name="landmark" class="form-control" id="landmark"
+                                                placeholder="e.g. opposite Axis Bank">
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-md-4">
+                                            <label for="pincode">PIN code *</label>
+                                            <input type="text" name="pincode" class="form-control" id="pincode"
+                                                autocomplete="postal-code" inputmode="numeric" maxlength="6"
+                                                pattern="[1-9][0-9]{5}"
+                                                title="Enter a 6-digit Indian PIN code"
+                                                placeholder="6-digit PIN code" required>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-md-8">
+                                            <label for="city">Town / city *</label>
+                                            <input type="text" name="city" class="form-control" id="city"
+                                                autocomplete="address-level2" placeholder="Enter city" required>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-lg-12">
+                                            <label for="state">State *</label>
+                                            <select name="state" class="form-control form-select" id="state"
+                                                autocomplete="address-level1" required>
+                                                <option value="" disabled selected>Select state</option>
+                                                <option value="Andaman and Nicobar Islands">Andaman and Nicobar Islands</option>
+                                                <option value="Andhra Pradesh">Andhra Pradesh</option>
+                                                <option value="Arunachal Pradesh">Arunachal Pradesh</option>
+                                                <option value="Assam">Assam</option>
+                                                <option value="Bihar">Bihar</option>
+                                                <option value="Chandigarh">Chandigarh</option>
+                                                <option value="Chhattisgarh">Chhattisgarh</option>
+                                                <option value="Dadra and Nagar Haveli and Daman and Diu">Dadra and Nagar Haveli and Daman and Diu</option>
+                                                <option value="Delhi">Delhi</option>
+                                                <option value="Goa">Goa</option>
+                                                <option value="Gujarat">Gujarat</option>
+                                                <option value="Haryana">Haryana</option>
+                                                <option value="Himachal Pradesh">Himachal Pradesh</option>
+                                                <option value="Jammu and Kashmir">Jammu and Kashmir</option>
+                                                <option value="Jharkhand">Jharkhand</option>
+                                                <option value="Karnataka">Karnataka</option>
+                                                <option value="Kerala">Kerala</option>
+                                                <option value="Ladakh">Ladakh</option>
+                                                <option value="Lakshadweep">Lakshadweep</option>
+                                                <option value="Madhya Pradesh">Madhya Pradesh</option>
+                                                <option value="Maharashtra">Maharashtra</option>
+                                                <option value="Manipur">Manipur</option>
+                                                <option value="Meghalaya">Meghalaya</option>
+                                                <option value="Mizoram">Mizoram</option>
+                                                <option value="Nagaland">Nagaland</option>
+                                                <option value="Odisha">Odisha</option>
+                                                <option value="Puducherry">Puducherry</option>
+                                                <option value="Punjab">Punjab</option>
+                                                <option value="Rajasthan">Rajasthan</option>
+                                                <option value="Sikkim">Sikkim</option>
+                                                <option value="Tamil Nadu">Tamil Nadu</option>
+                                                <option value="Telangana">Telangana</option>
+                                                <option value="Tripura">Tripura</option>
+                                                <option value="Uttar Pradesh">Uttar Pradesh</option>
+                                                <option value="Uttarakhand">Uttarakhand</option>
+                                                <option value="West Bengal">West Bengal</option>
+                                            </select>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+
+                                        <div class="form-group col-lg-12">
+                                            <label for="notes">Order notes (optional)</label>
+                                            <textarea name="notes" class="form-control" id="notes" rows="5"
+                                                placeholder="Anything the courier should know, e.g. delivery timing."></textarea>
+                                            <div class="help-block with-errors"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <!-- Checkout Bill Address Form End -->
+                            </div>
+                            <!-- Checkout Bill Address Box End -->
+                        </div>
+                        <!-- Checkout Form Box End -->
+                    </div>
+
+                    <div class="col-xl-5">
+                        <!-- Page Single Sidebar Start -->
+                        <div class="page-single-sidebar right-side-sidebar">
+                            <!-- Checkout Sidebar Box Start -->
+                            <div class="checkout-sidebar-box wow fadeInUp" data-wow-delay="0.2s">
+                                <!-- Product Total Order Box Start -->
+                                <div class="product-total-order-box">
+                                    <!-- Real coupon box — validated live against server/lib/coupons.js -->
+                                    <div class="checkout-coupeon-accordion">
+                                        <div class="coupeon-apply-form"
+                                            style="display:flex; gap:8px; margin-bottom:16px;">
+                                            <input type="text" id="coupon-code-input" class="form-control"
+                                                placeholder="Coupon code">
+                                            <button type="button" id="apply-coupon-btn"
+                                                class="btn-default">Apply</button>
+                                        </div>
+                                        <p id="coupon-message" style="display:none; margin-bottom:16px;"></p>
+                                    </div>
+
+                                    <!-- Product Total Order Title Start -->
+                                    <div class="product-total-order-title">
+                                        <h3>Your Order</h3>
+                                    </div>
+                                    <!-- Product Total Order Title End -->
+
+                                    <!-- Product Total Order List Start -->
+                                    <div class="product-total-order-list">
+                                        <!-- Product Total Item Tag List Start -->
+                                        <div class="product-total-item-tag-list">
+                                            <span class="product-total-item-tag">Product</span>
+                                            <span class="product-total-item-tag">Subtotal</span>
+                                        </div>
+                                        <!-- Product Total Item Tag List End -->
+
+                                        <!-- Live order items — see js/saint-roman-cart.js -->
+                                        <div id="live-order-items"></div>
+
+                                        <!-- All Product Total List Start -->
+                                        <div class="all-product-total-list">
+                                            <div class="all-product-total">
+                                                <p>Subtotal <span id="checkout-subtotal">₹0</span></p>
+                                            </div>
+                                            <div class="all-product-total" id="checkout-discount-row"
+                                                style="display:none;">
+                                                <p>Discount <span id="checkout-discount">-₹0</span></p>
+                                            </div>
+                                            <div class="all-product-total">
+                                                <p>Total <span id="checkout-total">₹0</span></p>
+                                            </div>
+                                        </div>
+                                        <!-- All Product Total List End -->
+
+                                        <!-- server/routes/public.js POST /orders never sets
+                                             shipping_fee, and total = subtotal - discount, so
+                                             delivery is free at every order value. -->
+                                        <div class="order-summary-shipment-info">
+                                            <p>Free delivery on every order.</p>
+                                        </div>
+
+                                        <!-- Order Payment Info Start -->
+                                        <div class="order-payment-info">
+                                            <div class="order-payment-info-item">
+                                                <span>
+                                                    <input type="radio" id="cash_on_delivery" name="payment"
+                                                        value="cash_on_delivery" checked disabled>
+                                                    <label for="cash_on_delivery">Cash on delivery</label>
+                                                </span>
+                                                <p>Only payment method available right now — pay the courier when your
+                                                    order arrives.</p>
+                                            </div>
+                                        </div>
+                                        <!-- Order Payment Info End -->
+                                    </div>
+                                    <!-- Product Total Order List End -->
+                                </div>
+                                <!-- Product Total Order Box End -->
+
+                                <!-- Place Order Button Start -->
+                                <div class="place-order-button">
+                                    <a href="#" id="place-order-btn" class="btn-default">Place Order</a>
+                                    <div id="msgSubmit" class="h3 hidden"></div>
+                                </div>
+                                <!-- Place Order Button End -->
+                            </div>
+                            <!-- Checkout Sidebar Box End -->
+                        </div>
+                        <!-- Page Single Sidebar End -->
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+    <!-- Page Checkout End -->
+
+    <!-- Checkout Footer Start -->
+    <footer class="checkout-footer">
+        <div class="container">
+            <div class="checkout-footer-inner">
+                <p class="checkout-footer-copy">Copyright &copy; 2026 Saint Roman Private Limited. All Rights Reserved.</p>
+                <ul class="checkout-footer-links">
+                    <li><a href="/delivery-policy">Delivery</a></li>
+                    <li><a href="/cancellation-policy">Cancellation</a></li>
+                    <li><a href="/privacy-policy">Privacy</a></li>
+                    <li><a href="/contact">Contact</a></li>
+                </ul>
+            </div>
+        </div>
+    </footer>
+    <!-- Checkout Footer End -->
+
+    <!-- Jquery Library File -->
+    <script src="js/jquery-3.7.1.min.js"></script>
+    <!-- Bootstrap js file -->
+    <script src="js/bootstrap.min.js"></script>
+    <!-- Validator js file -->
+    <script src="js/validator.min.js"></script>
+    <!-- SlickNav js file -->
+    <script src="js/jquery.slicknav.js"></script>
+    <!-- Swiper js file -->
+    <script src="js/swiper-bundle.min.js"></script>
+    <!-- Counter js file -->
+    <script src="js/jquery.waypoints.min.js"></script>
+    <script src="js/jquery.counterup.min.js"></script>
+    <!-- Magnific js file -->
+    <script src="js/jquery.magnific-popup.min.js"></script>
+    <!-- SmoothScroll -->
+    <script src="js/SmoothScroll.js"></script>
+    <!-- Isotop js file -->
+    <script src="js/isotope.min.js"></script>
+    <!-- Parallax js -->
+    <script src="js/parallaxie.js"></script>
+    <!-- MagicCursor js file -->
+    <script src="js/gsap.min.js"></script>
+    <!-- <script src="js/magiccursor.js"></script> -->
+    <!-- Text Effect js file -->
+    <script src="js/SplitText.min.js"></script>
+    <script src="js/ScrollTrigger.min.js"></script>
+    <!-- YTPlayer js File -->
+    <script src="js/jquery.mb.YTPlayer.min.js"></script>
+    <!-- Wow js file -->
+    <script src="js/wow.min.js"></script>
+    <!-- Main Custom js file -->
+    <script src="js/function.js"></script>
+    <script src="js/currency.js"></script>
+    <script src="js/saint-roman-cart.js"></script>
+    <script src="js/checkout-coupon-autoapply.js"></script>
+    <!-- Supabase + auth — checkout now requires a logged-in customer (SaintRomanAuth.requireLogin() below) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+    <script src="js/auth.js"></script>
+
+    <!-- Live checkout — renders the cart, submits the real order to server/routes/public.js POST /orders -->
+    <script>
+        (async function () {
+            var session = await SaintRomanAuth.requireLogin();
+            if (!session) return;
+
+            var API_BASE = 'https://saint-roman-main.onrender.com/api/public';
+            var itemsContainer = document.getElementById('live-order-items');
+            var subtotalEl = document.getElementById('checkout-subtotal');
+            var discountRow = document.getElementById('checkout-discount-row');
+            var discountEl = document.getElementById('checkout-discount');
+            var totalEl = document.getElementById('checkout-total');
+            var placeOrderBtn = document.getElementById('place-order-btn');
+            var msgEl = document.getElementById('msgSubmit');
+            var couponInput = document.getElementById('coupon-code-input');
+            var couponMsgEl = document.getElementById('coupon-message');
+
+            var appliedCoupon = null; // { code, discount }
+
+            // Escapes quotes as well as angle brackets: these values land inside attributes
+            // (src), where a bare quote would break out of the attribute.
+            function esc(value) {
+                return String(value == null ? '' : value)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+            }
+
+            function renderSummary() {
+                var items = EllroaCart.get();
+                itemsContainer.innerHTML = items.map(function (item) {
+                    var subtotal = item.price * item.quantity;
+                    // Was hardcoded to product-image-1.png, so every line in the order summary
+                    // showed the same garment whatever the shopper had actually added.
+                    var image = item.imageUrl || 'images/product-image-1.png';
+                    return (
+                        '<div class="product-total-item">' +
+                        '  <div class="product-total-item-header">' +
+                        '    <div class="product-total-item-image"><figure><img src="' + esc(image) + '" alt=""></figure></div>' +
+                        '    <div class="product-total-item-title"><p>' + esc(item.productName) + (item.variantLabel ? ' (' + esc(item.variantLabel) + ')' : '') + ' &times; ' + item.quantity + '</p></div>' +
+                        '  </div>' +
+                        '  <div class="product-total-item-subtotal"><p>' + EllroaCurrency.format(subtotal) + '</p></div>' +
+                        '</div>'
+                    );
+                }).join('');
+
+                var subtotal = EllroaCart.subtotal();
+                var discount = appliedCoupon ? appliedCoupon.discount : 0;
+                subtotalEl.textContent = EllroaCurrency.format(subtotal);
+                if (discount > 0) {
+                    discountRow.style.display = '';
+                    discountEl.textContent = '-' + EllroaCurrency.format(discount);
+                } else {
+                    discountRow.style.display = 'none';
+                }
+                totalEl.textContent = EllroaCurrency.format(Math.max(0, subtotal - discount));
+            }
+
+            function showMessage(text, isError) {
+                msgEl.textContent = text;
+                msgEl.classList.remove('hidden');
+                msgEl.style.color = isError ? '#c0392b' : '';
+            }
+
+            document.getElementById('apply-coupon-btn').addEventListener('click', function () {
+                var code = couponInput.value.trim();
+                if (!code) return;
+
+                fetch(API_BASE + '/coupons/validate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: code, subtotal: EllroaCart.subtotal() }),
+                })
+                    .then(function (res) { return res.json(); })
+                    .then(function (data) {
+                        couponMsgEl.style.display = '';
+                        if (data.valid) {
+                            appliedCoupon = { code: data.coupon.code, discount: data.discount };
+                            couponMsgEl.textContent = 'Coupon "' + data.coupon.code + '" applied.';
+                            couponMsgEl.style.color = '';
+                        } else {
+                            appliedCoupon = null;
+                            couponMsgEl.textContent = data.message || 'Invalid coupon';
+                            couponMsgEl.style.color = '#c0392b';
+                        }
+                        renderSummary();
+                    })
+                    .catch(function () {
+                        couponMsgEl.style.display = '';
+                        couponMsgEl.textContent = 'Could not validate coupon right now.';
+                        couponMsgEl.style.color = '#c0392b';
+                    });
+            });
+
+            placeOrderBtn.addEventListener('click', function (e) {
+                e.preventDefault();
+
+                var items = EllroaCart.get();
+                if (items.length === 0) {
+                    showMessage('Your cart is empty.', true);
+                    return;
+                }
+
+                var form = document.getElementById('checkout-form');
+                if (!form.reportValidity()) return;
+
+                function val(id) {
+                    var el = document.getElementById(id);
+                    return el ? el.value.trim() : '';
+                }
+
+                var fname = val('fname');
+                var lname = val('lname');
+                var address = val('address');
+                var landmark = val('landmark');
+                var city = val('city');
+                var state = val('state');
+                var pincode = val('pincode');
+                var country = val('country') || 'India';
+                var phone = val('phone');
+                var email = val('email');
+                var notes = val('notes');
+
+                placeOrderBtn.textContent = 'Placing order…';
+
+                fetch(API_BASE + '/orders', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Bearer ' + session.access_token,
+                    },
+                    body: JSON.stringify({
+                        customer_name: fname + ' ' + lname,
+                        customer_email: email,
+                        customer_phone: phone,
+                        shipping_address: {
+                            address: address,
+                            landmark: landmark || null,
+                            city: city,
+                            state: state,
+                            pincode: pincode,
+                            country: country,
+                        },
+                        notes: notes,
+                        coupon_code: appliedCoupon ? appliedCoupon.code : null,
+                        items: items.map(function (item) {
+                            return { variant_id: item.variantId, quantity: item.quantity };
+                        }),
+                    }),
+                })
+                    .then(function (res) {
+                        return res.json().then(function (data) {
+                            if (!res.ok) throw new Error(data.error || 'Could not place order');
+                            return data;
+                        });
+                    })
+                    .then(function (data) {
+                        EllroaCart.clear();
+                        window.location.href = '/order-confirmation/' + encodeURIComponent(data.order.order_number);
+                    })
+                    .catch(function (err) {
+                        placeOrderBtn.textContent = 'Place Order';
+                        showMessage(err.message, true);
+                    });
+            });
+
+            // The address book page tells the shopper "the following addresses will be used on
+            // the checkout page by default" — until now nothing read them. Prefill from the
+            // saved shipping address (falling back to billing) and leave every field editable.
+            async function prefillFromSavedAddress() {
+                var saved;
+                try {
+                    saved = await SaintRomanAuth.apiFetch('/addresses');
+                } catch (err) {
+                    return; // A missing address book must never block checkout.
+                }
+                if (!saved) return;
+
+                var addr = saved.shipping || saved.billing;
+                if (!addr) return;
+
+                function setIfEmpty(id, value) {
+                    var el = document.getElementById(id);
+                    if (!el || !value) return;
+                    if (el.value) return;
+                    el.value = value;
+                }
+
+                var name = String(addr.full_name || '').trim();
+                if (name) {
+                    var space = name.indexOf(' ');
+                    setIfEmpty('fname', space === -1 ? name : name.slice(0, space));
+                    if (space !== -1) setIfEmpty('lname', name.slice(space + 1).trim());
+                }
+
+                setIfEmpty('phone', String(addr.phone || '').replace(/\D/g, '').slice(-10));
+                setIfEmpty('address', [addr.address_line1, addr.address_line2].filter(Boolean).join(', '));
+                setIfEmpty('city', addr.city);
+                setIfEmpty('pincode', addr.postal_code);
+
+                // Only select the state if it matches one of the options exactly — a stale or
+                // free-typed value must not silently submit the wrong state.
+                var stateEl = document.getElementById('state');
+                if (stateEl && !stateEl.value && addr.state) {
+                    var wanted = String(addr.state).trim().toLowerCase();
+                    for (var i = 0; i < stateEl.options.length; i++) {
+                        if (stateEl.options[i].value.toLowerCase() === wanted) {
+                            stateEl.selectedIndex = i;
+                            break;
+                        }
+                    }
+                }
+
+                var emailEl = document.getElementById('email');
+                if (emailEl && !emailEl.value && session.user && session.user.email) {
+                    emailEl.value = session.user.email;
+                }
+            }
+
+            renderSummary();
+            prefillFromSavedAddress();
+        })();
+
+    </script>
+</body>
+
+</html>

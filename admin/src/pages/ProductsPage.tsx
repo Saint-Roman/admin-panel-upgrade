@@ -10,8 +10,10 @@ import {
   Pencil,
   Barcode as BarcodeIcon,
   Trash2,
+  Copy,
   CopyCheck,
   Tags as TagsIcon,
+  Wand2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -158,6 +160,76 @@ const emptyVariant: Variant = {
   stock_quantity: 0,
 }
 
+const COLOR_ABBR: Record<string, string> = {
+  black: 'BLK',
+  white: 'WHT',
+  nude: 'NUD',
+  beige: 'BGE',
+  ivory: 'IVR',
+  cream: 'CRM',
+  red: 'RED',
+  crimson: 'CRM',
+  burgundy: 'BRG',
+  wine: 'WNE',
+  maroon: 'MRN',
+  pink: 'PNK',
+  rose: 'RSE',
+  blush: 'BLS',
+  blue: 'BLU',
+  navy: 'NVY',
+  teal: 'TEL',
+  green: 'GRN',
+  olive: 'OLV',
+  sage: 'SGE',
+  emerald: 'EMR',
+  purple: 'PRP',
+  plum: 'PLM',
+  lavender: 'LAV',
+  lilac: 'LIL',
+  grey: 'GRY',
+  gray: 'GRY',
+  charcoal: 'CHR',
+  silver: 'SLV',
+  gold: 'GLD',
+  champagne: 'CHM',
+  brown: 'BRN',
+  espresso: 'ESP',
+  chocolate: 'CHC',
+  mocha: 'MCH',
+  taupe: 'TPE',
+  yellow: 'YLW',
+  orange: 'ORG',
+  coral: 'CRL',
+  peach: 'PCH',
+}
+
+function getCategorySkuCode(catName: string): string {
+  const cleaned = catName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+  return cleaned.slice(0, 3) || 'PRD'
+}
+
+function getColorSkuCode(color: string): string {
+  const normalized = color.trim().toLowerCase()
+  if (!normalized) return ''
+  if (COLOR_ABBR[normalized]) return COLOR_ABBR[normalized]
+  return normalized.replace(/[^a-z0-9]/g, '').toUpperCase().slice(0, 3)
+}
+
+function getSizeSkuCode(size: string, cupSize: string): string {
+  const cleanSize = size.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+  const cleanCup = cupSize.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+  return `${cleanSize}${cleanCup}`
+}
+
+function buildSkuBase(catName: string, color?: string, size?: string, cupSize?: string): string {
+  const parts = ['SR', getCategorySkuCode(catName)]
+  const cCode = getColorSkuCode(color ?? '')
+  const sCode = getSizeSkuCode(size ?? '', cupSize ?? '')
+  if (cCode) parts.push(cCode)
+  if (sCode) parts.push(sCode)
+  return parts.join('-')
+}
+
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
     <Card>
@@ -210,6 +282,33 @@ export function ProductsPage() {
   const [newTagName, setNewTagName] = useState('')
   const [addingTag, setAddingTag] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null)
+  const [generatingSkuKey, setGeneratingSkuKey] = useState<string | null>(null)
+
+  const selectedCategoryName = useMemo(
+    () => categoriesData?.categories.find((c) => c.id === categoryId)?.name ?? '',
+    [categoriesData, categoryId],
+  )
+
+  const completeness = useMemo(() => {
+    const checks = [
+      { key: 'title', label: 'Title', met: Boolean(name.trim()) },
+      { key: 'category', label: 'Category', met: Boolean(categoryId) },
+      { key: 'price', label: 'Price', met: Number(basePrice) > 0 },
+      { key: 'images', label: 'Images', met: images.some((img) => Boolean(img.url?.trim())) },
+      {
+        key: 'variant_sku',
+        label: 'At least one variant with SKU',
+        met: variants.length > 0 && variants.every((v) => Boolean(v.sku.trim())),
+      },
+      { key: 'fabric_composition', label: 'Fabric composition', met: Boolean(fabricComposition.trim()) },
+      { key: 'care_instructions', label: 'Care instructions', met: Boolean(careInstructions.trim()) },
+    ]
+    const completed = checks.filter((c) => c.met).length
+    const percent = Math.round((completed / checks.length) * 100)
+    const missing = checks.filter((c) => !c.met).map((c) => c.label)
+    return { completed, total: checks.length, percent, missing }
+  }, [name, categoryId, basePrice, images, variants, fabricComposition, careInstructions])
 
   // Duplicate audit dialog
   const [dupOpen, setDupOpen] = useState(false)
@@ -750,6 +849,147 @@ export function ProductsPage() {
     }
   }
 
+  async function checkSkuCandidate(
+    candidate: string,
+    target: { isProduct?: boolean; variantId?: string | null },
+  ): Promise<boolean> {
+    try {
+      const payload = target.isProduct
+        ? { product_id: editingId, sku: candidate }
+        : { product_id: editingId, variants: [{ id: target.variantId ?? null, sku: candidate }] }
+      await apiFetch('/products/check-sku', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return true
+    } catch (err) {
+      if (err instanceof Error && /already (used|exists)|duplicate/i.test(err.message)) {
+        return false
+      }
+      throw err
+    }
+  }
+
+  async function findUniqueSku(
+    base: string,
+    localTaken: Set<string>,
+    target: { isProduct?: boolean; variantId?: string | null },
+  ): Promise<string> {
+    for (let suffix = 1; suffix <= 50; suffix += 1) {
+      const candidate = suffix === 1 ? base : `${base}-${suffix}`
+      if (localTaken.has(candidate.toLowerCase())) continue
+      const ok = await checkSkuCandidate(candidate, target)
+      if (ok) {
+        localTaken.add(candidate.toLowerCase())
+        return candidate
+      }
+    }
+    throw new Error(`Could not find a unique SKU for ${base}`)
+  }
+
+  async function handleGenerateProductSku() {
+    setGeneratingSkuKey('product')
+    try {
+      const refVariant = variants[0]
+      const base = buildSkuBase(
+        selectedCategoryName,
+        refVariant?.color,
+        refVariant?.size,
+        refVariant?.cup_size,
+      )
+      const localTaken = new Set(
+        variants.map((v) => v.sku.trim().toLowerCase()).filter(Boolean),
+      )
+      const unique = await findUniqueSku(base, localTaken, { isProduct: true })
+      setSku(unique)
+      toast.success(`Generated SKU: ${unique}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate SKU')
+    } finally {
+      setGeneratingSkuKey(null)
+    }
+  }
+
+  async function handleGenerateVariantSku(index: number) {
+    const targetVariant = variants[index]
+    if (!targetVariant) return
+    setGeneratingSkuKey(String(index))
+    try {
+      const base = buildSkuBase(
+        selectedCategoryName,
+        targetVariant.color,
+        targetVariant.size,
+        targetVariant.cup_size,
+      )
+      const localTaken = new Set<string>()
+      if (sku.trim()) localTaken.add(sku.trim().toLowerCase())
+      variants.forEach((v, idx) => {
+        if (idx !== index && v.sku.trim()) {
+          localTaken.add(v.sku.trim().toLowerCase())
+        }
+      })
+      const unique = await findUniqueSku(base, localTaken, { variantId: targetVariant.id ?? null })
+      updateVariant(index, { sku: unique })
+      toast.success(`Generated SKU: ${unique}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate variant SKU')
+    } finally {
+      setGeneratingSkuKey(null)
+    }
+  }
+
+  async function handleGenerateAllVariantSkus() {
+    if (variants.length === 0) return
+    setGeneratingSkuKey('bulk')
+    try {
+      const onlyFillBlank = variants.some((v) => !v.sku.trim())
+      const localTaken = new Set<string>()
+      if (sku.trim()) localTaken.add(sku.trim().toLowerCase())
+      if (onlyFillBlank) {
+        variants.forEach((v) => {
+          if (v.sku.trim()) localTaken.add(v.sku.trim().toLowerCase())
+        })
+      }
+
+      const nextVariants = [...variants]
+      let updatedCount = 0
+      for (let i = 0; i < nextVariants.length; i += 1) {
+        if (onlyFillBlank && nextVariants[i].sku.trim()) continue
+        const base = buildSkuBase(
+          selectedCategoryName,
+          nextVariants[i].color,
+          nextVariants[i].size,
+          nextVariants[i].cup_size,
+        )
+        const unique = await findUniqueSku(base, localTaken, { variantId: nextVariants[i].id ?? null })
+        nextVariants[i] = { ...nextVariants[i], sku: unique }
+        updatedCount += 1
+      }
+      setVariants(nextVariants)
+      toast.success(`Generated ${updatedCount} variant SKU${updatedCount === 1 ? '' : 's'}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate variant SKUs')
+    } finally {
+      setGeneratingSkuKey(null)
+    }
+  }
+
+  async function handleDuplicate(id: string, prodName: string, openCopy = false) {
+    setDuplicatingId(id)
+    try {
+      const res = await apiFetch(`/products/${id}/duplicate`, { method: 'POST' })
+      toast.success(`Duplicated "${prodName}" as draft`)
+      refetch()
+      if (openCopy && res?.product) {
+        handleEdit(res.product)
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to duplicate product')
+    } finally {
+      setDuplicatingId(null)
+    }
+  }
+
   // Tag helpers
   function addTag(slug: string) {
     if (!selectedTags.includes(slug)) {
@@ -840,6 +1080,48 @@ export function ProductsPage() {
                 <DialogTitle>{editingId ? 'Edit product' : 'New product'}</DialogTitle>
               </DialogHeader>
               <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+                {/* Publish Readiness / Completeness */}
+                <Card>
+                  <CardHeader>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <CardTitle className="text-sm font-medium text-muted-foreground">
+                        Publish Readiness
+                      </CardTitle>
+                      <Badge variant={completeness.percent === 100 ? 'default' : 'secondary'}>
+                        {completeness.percent}% ready to publish
+                      </Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-2.5">
+                    <div
+                      className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                      role="progressbar"
+                      aria-valuenow={completeness.percent}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className="h-full bg-primary transition-all duration-300"
+                        style={{ width: `${completeness.percent}%` }}
+                      />
+                    </div>
+                    {completeness.missing.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span>Missing ({completeness.missing.length}):</span>
+                        {completeness.missing.map((field) => (
+                          <Badge key={field} variant="outline" className="text-xs font-normal">
+                            {field}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        All {completeness.total} readiness fields completed.
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+
                 {/* Basic Information */}
                 <Card>
                   <CardHeader>
@@ -866,7 +1148,20 @@ export function ProductsPage() {
                   </div>
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
                     <div className="flex flex-col gap-2">
-                      <Label htmlFor="p-sku">SKU</Label>
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="p-sku">SKU</Label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-xs"
+                          disabled={generatingSkuKey !== null}
+                          onClick={handleGenerateProductSku}
+                        >
+                          <Wand2 className="mr-1 h-3 w-3" />
+                          {generatingSkuKey === 'product' ? 'Checking…' : 'Generate SKU'}
+                        </Button>
+                      </div>
                       <Input id="p-sku" value={sku} onChange={(e) => setSku(e.target.value)} />
                     </div>
                     <div className="flex flex-col gap-2">
@@ -1195,18 +1490,30 @@ export function ProductsPage() {
                 {/* Variant Matrix */}
                 <Card>
                   <CardHeader>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <CardTitle className="text-sm font-medium text-muted-foreground">
                         Variant Matrix (UUID &amp; Ledger Preserved)
                       </CardTitle>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setVariants((prev) => [...prev, { ...emptyVariant }])}
-                      >
-                        Add variant
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={variants.length === 0 || generatingSkuKey !== null}
+                          onClick={handleGenerateAllVariantSkus}
+                        >
+                          <Wand2 className="mr-1 h-3.5 w-3.5" />
+                          {generatingSkuKey === 'bulk' ? 'Generating…' : 'Generate SKUs'}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setVariants((prev) => [...prev, { ...emptyVariant }])}
+                        >
+                          Add variant
+                        </Button>
+                      </div>
                     </div>
                   </CardHeader>
                   <CardContent className="flex flex-col gap-3">
@@ -1246,12 +1553,26 @@ export function ProductsPage() {
                       )}
                       {variants.map((variant, index) => (
                         <div key={variant.id ?? `new-${index}`} className="grid grid-cols-12 items-center gap-2">
-                          <Input
-                            className="col-span-2 font-mono text-xs"
-                            placeholder="SKU"
-                            value={variant.sku}
-                            onChange={(e) => updateVariant(index, { sku: e.target.value })}
-                          />
+                          <div className="col-span-2 flex items-center gap-1">
+                            <Input
+                              className="font-mono text-xs"
+                              placeholder="SKU"
+                              value={variant.sku}
+                              onChange={(e) => updateVariant(index, { sku: e.target.value })}
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 shrink-0 px-2"
+                              title="Generate SKU"
+                              aria-label="Generate SKU"
+                              disabled={generatingSkuKey !== null}
+                              onClick={() => handleGenerateVariantSku(index)}
+                            >
+                              <Wand2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
                           <Input
                             className="col-span-2 font-mono text-xs"
                             placeholder="Auto if blank"
@@ -1455,7 +1776,18 @@ export function ProductsPage() {
                   </CardContent>
                 </Card>
 
-                <DialogFooter>
+                <DialogFooter className="gap-2">
+                  {editingId && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={saving || duplicatingId === editingId}
+                      onClick={() => handleDuplicate(editingId, name || 'product', true)}
+                    >
+                      <Copy className="mr-1.5 h-3.5 w-3.5" />
+                      {duplicatingId === editingId ? 'Duplicating…' : 'Duplicate product'}
+                    </Button>
+                  )}
                   <Button type="submit" disabled={saving}>
                     {saving ? 'Saving…' : editingId ? 'Save changes' : 'Create'}
                   </Button>
@@ -1685,6 +2017,16 @@ export function ProductsPage() {
                             }
                           >
                             <BarcodeIcon className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={duplicatingId === product.id}
+                            title="Duplicate product as draft"
+                            onClick={() => handleDuplicate(product.id, product.name)}
+                          >
+                            <Copy className="mr-1 h-3.5 w-3.5" />
+                            {duplicatingId === product.id ? 'Copying…' : 'Duplicate'}
                           </Button>
                           <Button variant="ghost" size="sm" onClick={() => handleEdit(product)}>
                             Edit

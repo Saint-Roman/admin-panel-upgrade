@@ -342,6 +342,26 @@ router.get('/', requireAuth, requirePermission('products.view'), async (req, res
   res.json({ products: data });
 });
 
+router.post('/check-sku', requireAuth, requirePermission('products.view'), async (req, res) => {
+  const productId = req.body?.product_id || null;
+  const sku = typeof req.body?.sku === 'string' ? req.body.sku.trim() : '';
+  const variants = Array.isArray(req.body?.variants)
+    ? req.body.variants.map((v) => ({
+        id: v?.id || null,
+        sku: typeof v?.sku === 'string' ? v.sku.trim() : '',
+      }))
+    : null;
+
+  const conflict = await validateProductAndVariantUniqueness({
+    productId,
+    product: sku ? { sku } : {},
+    variants,
+  });
+
+  if (conflict) return res.status(conflict.status).json(conflict.body);
+  res.json({ available: true });
+});
+
 router.get('/:id', requireAuth, requirePermission('products.view'), async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from('products')
@@ -706,6 +726,172 @@ router.post('/:id/archive', requireAuth, requirePermission('products.edit'), asy
   });
 
   res.json({ product: archived });
+});
+
+async function allocateUniqueSlug(baseSlug) {
+  const normalizedBase = String(baseSlug || 'product').trim() || 'product';
+  const { data, error } = await supabaseAdmin
+    .from('products')
+    .select('slug')
+    .ilike('slug', `${escapeLike(normalizedBase)}%`);
+  if (error) throw new Error(error.message);
+
+  const taken = new Set((data || []).map((r) => String(r.slug || '').trim().toLowerCase()));
+  if (!taken.has(normalizedBase.toLowerCase())) return normalizedBase;
+  let counter = 2;
+  while (taken.has(`${normalizedBase}-${counter}`.toLowerCase())) counter += 1;
+  return `${normalizedBase}-${counter}`;
+}
+
+async function allocateUniqueSku(baseSku, sessionTaken) {
+  const normalizedBase = String(baseSku || '').trim();
+  if (!normalizedBase) return null;
+
+  const [{ data: pRows, error: pErr }, { data: vRows, error: vErr }] = await Promise.all([
+    supabaseAdmin.from('products').select('sku').ilike('sku', `${escapeLike(normalizedBase)}%`),
+    supabaseAdmin.from('product_variants').select('sku').ilike('sku', `${escapeLike(normalizedBase)}%`),
+  ]);
+  if (pErr) throw new Error(pErr.message);
+  if (vErr) throw new Error(vErr.message);
+
+  for (const r of pRows || []) {
+    if (r.sku) sessionTaken.add(String(r.sku).trim().toLowerCase());
+  }
+  for (const r of vRows || []) {
+    if (r.sku) sessionTaken.add(String(r.sku).trim().toLowerCase());
+  }
+
+  let candidate = normalizedBase;
+  let counter = 2;
+  while (sessionTaken.has(candidate.toLowerCase())) {
+    candidate = `${normalizedBase}-${counter}`;
+    counter += 1;
+  }
+  sessionTaken.add(candidate.toLowerCase());
+  return candidate;
+}
+
+router.post('/:id/duplicate', requireAuth, requirePermission('products.edit'), async (req, res) => {
+  const { data: source, error: sourceErr } = await supabaseAdmin
+    .from('products')
+    .select(PRODUCT_SELECT)
+    .eq('id', req.params.id)
+    .single();
+
+  if (sourceErr) {
+    if (sourceErr.code === 'PGRST116') return res.status(404).json({ error: 'Product not found' });
+    return res.status(500).json({ error: sourceErr.message });
+  }
+  if (!source) return res.status(404).json({ error: 'Product not found' });
+
+  let uniqueSlug;
+  let uniqueProductSku = null;
+  const takenSkus = new Set();
+  const draftVariants = [];
+
+  try {
+    uniqueSlug = await allocateUniqueSlug(`copy-of-${source.slug || 'product'}`);
+    if (source.sku && String(source.sku).trim()) {
+      uniqueProductSku = await allocateUniqueSku(`${String(source.sku).trim()}-COPY`, takenSkus);
+    }
+
+    for (const v of source.product_variants || []) {
+      const normalized = normalizeVariantPayload(v);
+      delete normalized.id;
+      const variantSku =
+        v.sku && String(v.sku).trim()
+          ? await allocateUniqueSku(`${String(v.sku).trim()}-COPY`, takenSkus)
+          : (v.sku ?? null);
+      draftVariants.push({
+        ...normalized,
+        sku: variantSku,
+        barcode: null,
+        stock_quantity: 0,
+        reserved_quantity: 0,
+        inbound_quantity: 0,
+        damaged_quantity: 0,
+        quarantined_quantity: 0,
+      });
+    }
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Failed to generate unique identifiers' });
+  }
+
+  const draftProduct = {
+    ...pickAllowedProductFields(source),
+    name: `Copy of ${source.name}`,
+    slug: uniqueSlug,
+    sku: uniqueProductSku,
+    barcode: null,
+    status: 'draft',
+    archived_at: null,
+    merged_into_product_id: null,
+  };
+
+  const uniquenessConflict = await validateProductAndVariantUniqueness({
+    product: draftProduct,
+    variants: draftVariants,
+  });
+  if (uniquenessConflict) {
+    return res.status(uniquenessConflict.status).json(uniquenessConflict.body);
+  }
+
+  const { data: created, error: createError } = await supabaseAdmin
+    .from('products')
+    .insert(draftProduct)
+    .select()
+    .single();
+
+  if (createError) return res.status(400).json({ error: createError.message });
+
+  const rollbackCreated = async () => {
+    await supabaseAdmin.from('product_images').delete().eq('product_id', created.id);
+    await supabaseAdmin.from('product_variants').delete().eq('product_id', created.id);
+    await supabaseAdmin.from('products').delete().eq('id', created.id);
+  };
+
+  if (draftVariants.length > 0) {
+    const variantRows = draftVariants.map((v) => ({ ...v, product_id: created.id }));
+    const { error: variantError } = await supabaseAdmin.from('product_variants').insert(variantRows);
+    if (variantError) {
+      await rollbackCreated();
+      return res.status(400).json({ error: variantError.message });
+    }
+  }
+
+  const sourceImages = Array.isArray(source.product_images) ? source.product_images : [];
+  if (sourceImages.length > 0) {
+    const imageRows = sourceImages.map((img) => {
+      const { id: _id, product_id: _pid, created_at: _ca, ...rest } = img;
+      return { ...rest, product_id: created.id };
+    });
+    const { error: imageError } = await supabaseAdmin.from('product_images').insert(imageRows);
+    if (imageError) {
+      await rollbackCreated();
+      return res.status(400).json({ error: imageError.message });
+    }
+  }
+
+  const { data: fullCreated } = await supabaseAdmin
+    .from('products')
+    .select(PRODUCT_SELECT)
+    .eq('id', created.id)
+    .maybeSingle();
+
+  logAudit({
+    actorEmail: req.user.email,
+    action: 'duplicate_product',
+    entityType: 'product',
+    entityId: created.id,
+    details: {
+      source_product_id: source.id,
+      name: created.name,
+      slug: created.slug,
+      sku: created.sku,
+    },
+  });
+
+  res.status(201).json({ product: fullCreated || created });
 });
 
 router.delete('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {

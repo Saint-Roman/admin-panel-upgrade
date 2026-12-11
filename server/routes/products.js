@@ -73,12 +73,17 @@ function normalizeVariantPayload(v) {
   };
 }
 
+function escapeLike(value) {
+  return String(value).replace(/[\\%_]/g, (m) => `\\${m}`);
+}
+
 async function validateProductAndVariantUniqueness({ productId = null, product, variants = null }) {
   // 1. Product slug uniqueness
   if (product.slug) {
     let q = supabaseAdmin.from('products').select('id, name').eq('slug', product.slug);
     if (productId) q = q.neq('id', productId);
-    const { data: existingSlug } = await q.maybeSingle();
+    const { data: existingSlug, error: slugErr } = await q.maybeSingle();
+    if (slugErr) return { status: 500, body: { error: slugErr.message } };
     if (existingSlug) {
       return {
         status: 409,
@@ -92,11 +97,12 @@ async function validateProductAndVariantUniqueness({ productId = null, product, 
     }
   }
 
-  // 2. Product SKU uniqueness
+  // 2. Product SKU uniqueness (case-insensitive)
   if (product.sku) {
-    let q = supabaseAdmin.from('products').select('id, name').eq('sku', product.sku);
+    let q = supabaseAdmin.from('products').select('id, name').ilike('sku', escapeLike(product.sku));
     if (productId) q = q.neq('id', productId);
-    const { data: existingSku } = await q.maybeSingle();
+    const { data: existingSku, error: skuErr } = await q.maybeSingle();
+    if (skuErr) return { status: 500, body: { error: skuErr.message } };
     if (existingSku) {
       return {
         status: 409,
@@ -110,7 +116,7 @@ async function validateProductAndVariantUniqueness({ productId = null, product, 
     }
   }
 
-  // 3. Variant SKU & barcode uniqueness (in-payload + DB)
+  // 3. Variant SKU & barcode uniqueness (in-payload + DB, case-insensitive)
   if (Array.isArray(variants) && variants.length > 0) {
     const seenSkus = new Set();
     const seenBarcodes = new Set();
@@ -131,9 +137,10 @@ async function validateProductAndVariantUniqueness({ productId = null, product, 
         }
         seenSkus.add(key);
 
-        let q = supabaseAdmin.from('product_variants').select('id, product_id').eq('sku', v.sku);
+        let q = supabaseAdmin.from('product_variants').select('id, product_id').ilike('sku', escapeLike(v.sku));
         if (productId) q = q.neq('product_id', productId);
-        const { data: dbVarSku } = await q.maybeSingle();
+        const { data: dbVarSku, error: varSkuErr } = await q.maybeSingle();
+        if (varSkuErr) return { status: 500, body: { error: varSkuErr.message } };
         if (dbVarSku) {
           return {
             status: 409,
@@ -162,12 +169,20 @@ async function validateProductAndVariantUniqueness({ productId = null, product, 
         }
         seenBarcodes.add(bKey);
 
-        let vq = supabaseAdmin.from('product_variants').select('id, product_id').eq('barcode', v.barcode);
+        let vq = supabaseAdmin
+          .from('product_variants')
+          .select('id, product_id')
+          .ilike('barcode', escapeLike(v.barcode));
         if (productId) vq = vq.neq('product_id', productId);
-        const [{ data: dbVarBarcode }, { data: dbProdBarcode }] = await Promise.all([
+        const [
+          { data: dbVarBarcode, error: varBcErr },
+          { data: dbProdBarcode, error: prodBcErr },
+        ] = await Promise.all([
           vq.maybeSingle(),
-          supabaseAdmin.from('products').select('id').eq('barcode', v.barcode).maybeSingle(),
+          supabaseAdmin.from('products').select('id').ilike('barcode', escapeLike(v.barcode)).maybeSingle(),
         ]);
+        if (varBcErr) return { status: 500, body: { error: varBcErr.message } };
+        if (prodBcErr) return { status: 500, body: { error: prodBcErr.message } };
         if (dbVarBarcode || dbProdBarcode) {
           return {
             status: 409,
@@ -219,30 +234,33 @@ function validatePublishReadiness(effectiveProduct, effectiveVariants) {
 // Supports both product-level barcodes and variant-level barcodes.
 router.get('/barcode/:code', requireAuth, requirePermission('products.view'), async (req, res) => {
   const code = String(req.params.code || '').trim();
-  const { data: prodMatch } = await supabaseAdmin
+  const { data: prodMatch, error: prodErr } = await supabaseAdmin
     .from('products')
     .select(PRODUCT_SELECT)
     .eq('barcode', code)
     .maybeSingle();
 
+  if (prodErr) return res.status(500).json({ error: prodErr.message });
   if (prodMatch) {
     return res.json({ product: prodMatch, matched_variant: null });
   }
 
-  const { data: variantMatch } = await supabaseAdmin
+  const { data: variantMatch, error: varErr } = await supabaseAdmin
     .from('product_variants')
     .select('*, product_id')
     .eq('barcode', code)
     .maybeSingle();
 
+  if (varErr) return res.status(500).json({ error: varErr.message });
   if (variantMatch?.product_id) {
     const { data: parentProduct, error: parentErr } = await supabaseAdmin
       .from('products')
       .select(PRODUCT_SELECT)
       .eq('id', variantMatch.product_id)
-      .single();
+      .maybeSingle();
 
-    if (!parentErr && parentProduct) {
+    if (parentErr) return res.status(500).json({ error: parentErr.message });
+    if (parentProduct) {
       return res.json({ product: parentProduct, matched_variant: variantMatch });
     }
   }
@@ -370,6 +388,10 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
     return res.status(400).json({ error: error.message });
   }
 
+  async function rollbackCreated() {
+    await supabaseAdmin.from('products').delete().eq('id', created.id);
+  }
+
   if (normalizedVariants.length > 0) {
     const rows = [];
     const initialStocks = [];
@@ -386,31 +408,43 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
       .insert(rows)
       .select();
     if (variantError) {
+      await rollbackCreated();
       if (variantError.code === '23505') {
         return res.status(409).json({ error: variantError.message, code: 'DUPLICATE_SKU' });
       }
       return res.status(400).json({ error: variantError.message });
     }
 
-    for (let i = 0; i < (insertedVariants || []).length; i++) {
-      const qty = initialStocks[i];
-      if (qty > 0) {
-        await adjustStock({
-          variantId: insertedVariants[i].id,
-          delta: qty,
-          reason: 'manual_adjustment',
-          note: 'Initial stock on product creation',
-          actorId: req.user.id,
-          actorEmail: req.user.email,
-        });
+    try {
+      for (let i = 0; i < (insertedVariants || []).length; i++) {
+        const qty = initialStocks[i];
+        if (qty > 0) {
+          await adjustStock({
+            variantId: insertedVariants[i].id,
+            delta: qty,
+            reason: 'manual_adjustment',
+            note: 'Initial stock on product creation',
+            actorId: req.user.id,
+            actorEmail: req.user.email,
+          });
+        }
       }
+    } catch (adjErr) {
+      await rollbackCreated();
+      return res.status(adjErr.statusCode || 400).json({
+        error: adjErr.message || 'Failed to record initial variant stock',
+        code: adjErr.code,
+      });
     }
   }
 
   if (Array.isArray(images) && images.length > 0) {
     const rows = images.map((img) => ({ ...img, product_id: created.id }));
     const { error: imageError } = await supabaseAdmin.from('product_images').insert(rows);
-    if (imageError) return res.status(400).json({ error: imageError.message });
+    if (imageError) {
+      await rollbackCreated();
+      return res.status(400).json({ error: imageError.message });
+    }
   }
 
   logAudit({
@@ -512,22 +546,39 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
     const existingByKey = new Map(existingVariants.map((v) => [variantKey(v), v]));
 
     const matchedIds = new Set();
+    const matchedByIndex = new Array(normalizedVariants.length).fill(null);
     const toUpdate = [];
     const stockDeltas = [];
     const toInsert = [];
 
-    for (const v of normalizedVariants) {
-      // Match by UUID first so renaming size/color/cup_size preserves variant UUID & ledger history.
-      let existing = v.id ? existingById.get(v.id) : null;
-      if (!existing) {
-        const fallback = existingByKey.get(variantKey(v));
-        if (fallback && !matchedIds.has(fallback.id)) {
-          existing = fallback;
+    // Pass 1: Match submitted variants carrying an existing UUID first so an id-less
+    // variant earlier in the array can never steal an existing variant via fallback.
+    for (let i = 0; i < normalizedVariants.length; i++) {
+      const v = normalizedVariants[i];
+      if (v.id) {
+        const existing = existingById.get(v.id);
+        if (existing && !matchedIds.has(existing.id)) {
+          matchedIds.add(existing.id);
+          matchedByIndex[i] = existing;
         }
       }
+    }
+
+    // Pass 2: Fall back to size|color|cup_size only for variants not matched in Pass 1.
+    for (let i = 0; i < normalizedVariants.length; i++) {
+      if (matchedByIndex[i]) continue;
+      const fallback = existingByKey.get(variantKey(normalizedVariants[i]));
+      if (fallback && !matchedIds.has(fallback.id)) {
+        matchedIds.add(fallback.id);
+        matchedByIndex[i] = fallback;
+      }
+    }
+
+    for (let i = 0; i < normalizedVariants.length; i++) {
+      const v = normalizedVariants[i];
+      const existing = matchedByIndex[i];
 
       if (existing) {
-        matchedIds.add(existing.id);
         const { id: _ignoredId, stock_quantity: submittedStock, ...rest } = v;
         if (!rest.barcode) rest.barcode = existing.barcode || (await generateUniqueVariantBarcode());
         // Preserve stock_quantity on upsert — route any stock change through adjustStock()

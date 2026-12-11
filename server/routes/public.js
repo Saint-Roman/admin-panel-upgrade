@@ -65,7 +65,7 @@ router.get('/products', async (req, res) => {
   // PostgREST embeds `product_variants` as a nested array per product (not a flattened join),
   // so adding `!inner` here to enable filtering does not duplicate top-level product rows —
   // it just restricts both which products match and which variants show up in the array.
-  const variantEmbed = `product_variants${needsVariantJoin ? '!inner' : ''}(id, size, color, price, stock_quantity)`;
+  const variantEmbed = `product_variants${needsVariantJoin ? '!inner' : ''}(id, size, color, price, stock_quantity, reserved_quantity, damaged_quantity, quarantined_quantity)`;
 
   let query = supabaseAdmin
     .from('products')
@@ -151,7 +151,18 @@ router.get('/products', async (req, res) => {
   const { data, error, count } = await query;
   if (error) return res.status(500).json({ error: error.message });
 
-  let products = data.map((p) => ({ ...p, ...ratingSummary(p.product_reviews), product_reviews: undefined }));
+  let products = data.map((p) => ({
+    ...p,
+    product_variants: (p.product_variants || []).map((v) => ({
+      id: v.id,
+      size: v.size,
+      color: v.color,
+      price: v.price,
+      stock_quantity: computeAvailableStock(v),
+    })),
+    ...ratingSummary(p.product_reviews),
+    product_reviews: undefined,
+  }));
 
   if (aggregateSort) {
     products = products.sort(aggregateSort).slice(pageOffset, pageOffset + pageLimit);

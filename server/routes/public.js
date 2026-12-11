@@ -609,11 +609,31 @@ function generateOrderNumber() {
   return `SR-${stamp}-${rand}`;
 }
 
-// Real checkout — requires a logged-in customer (requireCustomer, imported from customer.js;
-// same bearer-token check every /api/customer/* route already uses). Never trusts client-supplied
-// prices or product names — looks up each variant server-side by id and prices the order from
-// that. Cash-on-delivery only (no payment gateway configured), so there's no payment step here
-// beyond recording the order.
+// Public shipping-rate + GST preview for checkout summary (read-only, server-authoritative).
+router.post('/checkout/quote', async (req, res) => {
+  try {
+    const { items, coupon_code } = req.body || {};
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.json({ subtotal: 0, discount_amount: 0, shipping_fee: 0, tax_amount: 0, total: 0 });
+    }
+    const { calculateCheckoutPricing } = await import('../lib/razorpay.js');
+    const pricing = await calculateCheckoutPricing(items, coupon_code || null);
+    res.json({
+      subtotal: pricing.subtotal,
+      discount_amount: pricing.discountAmount,
+      shipping_fee: pricing.shippingFee,
+      tax_amount: pricing.taxAmount,
+      total: pricing.total,
+      coupon_code: pricing.appliedCoupon?.code || null,
+    });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+// Real COD checkout — requires a logged-in customer (requireCustomer).
+// Recalculates variant prices, coupon discount, shipping_rates, and item GST server-side — never
+// trusts client totals. Fixes the couponResult.coupon.* bug and increments coupon usage atomically.
 router.post('/orders', requireCustomer, async (req, res) => {
   const { customer_name, customer_email, customer_phone, shipping_address, notes, items, coupon_code } = req.body;
 
@@ -621,89 +641,58 @@ router.post('/orders', requireCustomer, async (req, res) => {
     return res.status(400).json({ error: 'Name, phone, and at least one cart item are required' });
   }
 
-  const variantIds = items.map((item) => item.variant_id);
-  const { data: variants, error: variantsError } = await supabaseAdmin
-    .from('product_variants')
-    .select('id, size, color, price, stock_quantity, product:products(id, name)')
-    .in('id', variantIds);
+  let pricing;
+  const {
+    calculateCheckoutPricing,
+    incrementCouponUsageAtomic,
+    generateConfirmationToken,
+  } = await import('../lib/razorpay.js');
 
-  if (variantsError) return res.status(500).json({ error: variantsError.message });
-
-  const variantMap = new Map(variants.map((v) => [v.id, v]));
-  const lineItems = [];
-
-  for (const item of items) {
-    const variant = variantMap.get(item.variant_id);
-    if (!variant) return res.status(400).json({ error: `Unknown product: ${item.variant_id}` });
-
-    const quantity = Math.max(1, Number(item.quantity) || 1);
-    if (variant.stock_quantity < quantity) {
-      return res.status(400).json({ error: `${variant.product.name} only has ${variant.stock_quantity} left in stock` });
-    }
-
-    lineItems.push({
-      variant_id: variant.id,
-      product_name: variant.product.name,
-      variant_label: [variant.size, variant.color].filter(Boolean).join(' / ') || null,
-      quantity,
-      unit_price: variant.price,
-      line_total: variant.price * quantity,
-    });
+  try {
+    pricing = await calculateCheckoutPricing(items, coupon_code || null);
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message });
   }
 
-  const subtotal = lineItems.reduce((sum, item) => sum + item.line_total, 0);
-
-  // Re-validate the coupon server-side — never trust a discount amount computed on the client.
-  let discountAmount = 0;
-  let appliedCouponCode = null;
-  let appliedCouponUsageCount = 0;
-  if (coupon_code) {
-    const couponResult = await validateCoupon(coupon_code, subtotal);
-    if (!couponResult.valid) {
-      return res.status(400).json({ error: couponResult.reason || 'Coupon is not valid' });
-    }
-    discountAmount = couponResult.discount;
-    appliedCouponCode = couponResult.code;
-    appliedCouponUsageCount = couponResult.usage_count;
-  }
-
-  const total = Math.max(0, subtotal - discountAmount);
-
-  // Customer is already resolved and verified by requireCustomer above (req.customer, matched via
-  // customers.auth_user_id) — no more guest lookup-or-create. This also removes the exact block
-  // that used to cause the "duplicate key value violates unique constraint 'customers_email_idx'"
-  // bug (a phone-only lookup could miss an existing row and collide on insert): there's nothing
-  // left here to collide, since the customer already exists.
   const customerId = req.customer.id;
+  const orderNumber = generateOrderNumber();
+  const confirmationToken = generateConfirmationToken(orderNumber);
 
   // --- Create the order ---
   const { data: order, error: orderError } = await supabaseAdmin
     .from('orders')
     .insert({
-      order_number: generateOrderNumber(),
+      order_number: orderNumber,
       customer_id: customerId,
       customer_name,
       customer_email: customer_email || null,
       customer_phone,
       shipping_address: shipping_address || null,
       notes: notes || null,
-      subtotal,
-      discount_amount: discountAmount,
-      coupon_code: appliedCouponCode,
-      total,
+      subtotal: pricing.subtotal,
+      shipping_fee: pricing.shippingFee,
+      tax_amount: pricing.taxAmount,
+      discount_amount: pricing.discountAmount,
+      coupon_code: pricing.appliedCoupon?.code || null,
+      total: pricing.total,
       status: 'pending',
       payment_method: 'cod',
       payment_status: 'unpaid',
+      confirmation_token: confirmationToken,
     })
-    .select('id, order_number')
+    .select('id, order_number, subtotal, shipping_fee, tax_amount, discount_amount, total')
     .single();
 
   if (orderError) return res.status(500).json({ error: orderError.message });
 
-  // --- Insert order items ---
-  const orderItems = lineItems.map((li) => ({
+  // --- Insert order items (with GST & HSN snapshot) ---
+  const orderItems = pricing.lineItems.map((li) => ({
     order_id: order.id,
     variant_id: li.variant_id,
+    sku: li.sku,
+    hsn_code: li.hsn_code,
+    gst_percent: li.gst_percent,
+    gst_amount: li.gst_amount,
     product_name: li.product_name,
     variant_label: li.variant_label,
     quantity: li.quantity,
@@ -715,55 +704,90 @@ router.post('/orders', requireCustomer, async (req, res) => {
   if (itemsError) return res.status(500).json({ error: itemsError.message });
 
   // --- Decrement stock ---
-  // supabaseAdmin.rpc()/.from() return a PostgrestFilterBuilder — it's "thenable" (implements
-  // .then(), so `await` works) but is NOT a real Promise and has no .catch()/.finally(). Chaining
-  // .catch() directly on it (the previous version of both blocks below) throws
-  // "TypeError: ...catch is not a function" the moment it actually runs — this crashed the whole
-  // server process on the first real order that reached this line, since it's outside any
-  // try/catch and Node has no request context left to send an HTTP response to at that point.
-  // Fixed by awaiting normally and checking the returned { error } instead, same "best-effort,
-  // don't fail the order over this" intent, but logged instead of silently swallowed.
-  for (const li of lineItems) {
+  for (const li of pricing.lineItems) {
     const { error: stockError } = await supabaseAdmin.rpc('decrement_stock', { p_variant_id: li.variant_id, p_qty: li.quantity });
     if (stockError) console.error(`decrement_stock failed for variant ${li.variant_id}:`, stockError.message);
   }
 
-  // --- Increment coupon usage ---
-  if (appliedCouponCode) {
-    const { error: couponUpdateError } = await supabaseAdmin
-      .from('coupons')
-      .update({ usage_count: appliedCouponUsageCount + 1 })
-      .eq('code', appliedCouponCode);
-    if (couponUpdateError) console.error(`coupon usage_count update failed for ${appliedCouponCode}:`, couponUpdateError.message);
+  // --- Increment coupon usage atomically ---
+  if (pricing.appliedCoupon) {
+    await incrementCouponUsageAtomic(pricing.appliedCoupon);
   }
 
-  // --- Clear the server-side cart mirror (see server/routes/customer.js POST /cart) ---
-  // Converted, not abandoned — best-effort, same as the two updates above.
+  // --- Clear the server-side cart mirror ---
   const { error: cartClearError } = await supabaseAdmin.from('carts').delete().eq('customer_id', customerId);
   if (cartClearError) console.error(`cart clear failed for customer ${customerId}:`, cartClearError.message);
 
-  res.status(201).json({ order: { id: order.id, order_number: order.order_number } });
+  res.status(201).json({
+    order: {
+      id: order.id,
+      order_number: order.order_number,
+      subtotal: order.subtotal,
+      shipping_fee: order.shipping_fee,
+      tax_amount: order.tax_amount,
+      discount_amount: order.discount_amount,
+      total: order.total,
+    },
+    confirmation_token: confirmationToken,
+  });
 });
 
-// Unauthenticated, like the rest of this file — checkout itself is guest (no login), so
-// order-received.html (the post-checkout "thank you" page, linked as ?order=<order_number>) has
-// no session to authenticate with. Looked up by order_number (not the uuid id), matching what
-// checkout.html actually receives back and puts in the URL. order_number is an unguessable
-// timestamp+random string (generateOrderNumber() above), not sequential, so this is the same
-// "knowing the order number is the access control" pattern most storefronts use for order
-// confirmation pages.
+// Protected order confirmation lookup — returns full customer PII (phone/email/street address)
+// ONLY if the caller presents either:
+//   1. A valid signed confirmation token (?token=...), OR
+//   2. A valid customer Bearer session belonging to the order's customer_id.
+// Unauthenticated requests without a valid token receive only masked/non-PII confirmation fields.
 router.get('/orders/:orderNumber', async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select(
-      'order_number, status, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, discount_amount, coupon_code, total, payment_method, notes, created_at, order_items(product_name, variant_label, quantity, unit_price, line_total)'
+      'order_number, customer_id, status, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, tax_amount, discount_amount, coupon_code, total, payment_method, payment_status, confirmation_token, notes, created_at, order_items(product_name, variant_label, quantity, unit_price, line_total)'
     )
     .eq('order_number', req.params.orderNumber)
     .maybeSingle();
 
   if (error) return res.status(500).json({ error: error.message });
   if (!data) return res.status(404).json({ error: 'Order not found' });
-  res.json({ order: data });
+
+  const { verifyConfirmationToken } = await import('../lib/razorpay.js');
+  const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+  let authorizedForPii =
+    (queryToken && data.confirmation_token && queryToken === data.confirmation_token) ||
+    verifyConfirmationToken(data.order_number, queryToken);
+
+  if (!authorizedForPii) {
+    const authHeader = req.headers.authorization ?? '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    if (bearer) {
+      const { supabaseAnon } = await import('../config/supabase.js');
+      const { data: userRes } = await supabaseAnon.auth.getUser(bearer);
+      if (userRes?.user) {
+        const { data: cust } = await supabaseAdmin
+          .from('customers')
+          .select('id')
+          .eq('auth_user_id', userRes.user.id)
+          .maybeSingle();
+        if (cust && cust.id === data.customer_id) {
+          authorizedForPii = true;
+        }
+      }
+    }
+  }
+
+  const { customer_id: _cid, confirmation_token: _tok, ...safeOrder } = data;
+  if (!authorizedForPii) {
+    const firstName = String(safeOrder.customer_name || '').trim().split(/\s+/)[0] || 'Customer';
+    const addr = safeOrder.shipping_address || {};
+    safeOrder.customer_name = firstName;
+    safeOrder.customer_email = null;
+    safeOrder.customer_phone = null;
+    safeOrder.shipping_address = addr.city || addr.state
+      ? { city: addr.city || null, state: addr.state || addr.district || null, country: addr.country || 'India' }
+      : null;
+    safeOrder.pii_masked = true;
+  }
+
+  res.json({ order: safeOrder });
 });
 
 export default router;

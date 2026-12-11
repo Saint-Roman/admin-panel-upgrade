@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   Search,
   Star,
@@ -16,6 +17,9 @@ import {
   Download,
   Inbox,
   X,
+  PackageCheck,
+  ShieldAlert,
+  ClipboardList,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -57,23 +61,23 @@ import { useApiResource } from '@/hooks/useSupabase'
 import { apiFetch } from '@/lib/api'
 import { formatCurrency } from '@/lib/currency'
 import { cn } from '@/lib/utils'
-import { printOrderInvoice, printShippingLabel, printShippingLabels } from '@/lib/orderPrint'
+import { printOrderInvoice, printPackingSlip, printShippingLabel, printShippingLabels } from '@/lib/orderPrint'
 import { toast } from 'sonner'
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
 const STATUSES = [
-  'pending', 'processing', 'packed', 'ready_to_ship', 'shipped',
+  'pending', 'confirmed', 'processing', 'packed', 'ready_to_ship', 'shipped',
   'delivered', 'cancelled', 'returned', 'refund_initiated', 'refund_completed',
 ] as const
 
 type Status = (typeof STATUSES)[number]
 
-// Mirrors NEXT_STATUSES in server/routes/orders.js — keep both in sync by hand, there's no
-// shared package between the two codebases.
+// Mirrors NEXT_STATUSES in server/routes/orders.js
 const NEXT_STATUSES: Record<Status, Status[]> = {
-  pending: ['packed', 'cancelled'],
-  processing: ['packed', 'cancelled'],
+  pending: ['confirmed', 'processing', 'packed', 'cancelled'],
+  confirmed: ['processing', 'packed', 'ready_to_ship', 'cancelled'],
+  processing: ['packed', 'ready_to_ship', 'cancelled'],
   packed: ['ready_to_ship', 'shipped', 'cancelled'],
   ready_to_ship: ['shipped', 'cancelled'],
   shipped: ['delivered', 'returned'],
@@ -89,15 +93,21 @@ const CONFIRM_REQUIRED_STATUSES: Status[] = ['cancelled', 'refund_initiated', 'r
 const STATUS_TABS: { value: Status | ''; label: string }[] = [
   { value: '', label: 'All' },
   { value: 'pending', label: 'Pending' },
+  { value: 'confirmed', label: 'Confirmed' },
+  { value: 'processing', label: 'Processing' },
   { value: 'packed', label: 'Packed' },
+  { value: 'ready_to_ship', label: 'Ready to Ship' },
   { value: 'shipped', label: 'Shipped' },
   { value: 'delivered', label: 'Delivered' },
   { value: 'cancelled', label: 'Cancelled' },
   { value: 'returned', label: 'Returned' },
+  { value: 'refund_initiated', label: 'Refund Init.' },
+  { value: 'refund_completed', label: 'Refund Done' },
 ]
 
 const statusVariant: Record<Status, 'default' | 'secondary' | 'outline' | 'destructive'> = {
   pending: 'secondary',
+  confirmed: 'default',
   processing: 'secondary',
   packed: 'outline',
   ready_to_ship: 'outline',
@@ -115,6 +125,11 @@ function formatStatus(status: string) {
 
 interface OrderItem {
   id: string
+  variant_id?: string | null
+  sku?: string | null
+  hsn_code?: string | null
+  gst_percent?: number
+  gst_amount?: number
   product_name: string
   variant_label: string | null
   quantity: number
@@ -143,11 +158,14 @@ interface Order {
   shipping_address: ShippingAddress | null
   subtotal: number
   shipping_fee: number
+  tax_amount?: number
   discount_amount: number
   coupon_code: string | null
   total: number
   payment_method: string | null
   payment_status: string | null
+  razorpay_order_id?: string | null
+  razorpay_payment_id?: string | null
   tracking_number: string | null
   courier: string | null
   shipped_at: string | null
@@ -163,7 +181,18 @@ interface Order {
 interface TimelineEntry {
   id: string
   actor_email: string | null
-  details: { order_number?: string; old_status?: string; new_status?: string; bulk?: boolean } | null
+  action?: string
+  details: {
+    order_number?: string
+    old_status?: string
+    new_status?: string
+    old_payment_status?: string
+    new_payment_status?: string
+    bulk?: boolean
+    override?: boolean
+    reason?: string | null
+    source?: 'manual' | 'system'
+  } | null
   created_at: string
 }
 
@@ -382,13 +411,17 @@ function EmptyState({ label, columns }: { label: string; columns: number }) {
 // ─── Page ───────────────────────────────────────────────────────────────
 
 export function OrdersPage() {
+  const [searchParams] = useSearchParams()
+  const initialStatus = (STATUSES.includes(searchParams.get('status') as Status) ? searchParams.get('status') : '') as Status | ''
+  const initialPayment = searchParams.get('payment_status') || 'all'
+
   // Filters
-  const [activeStatus, setActiveStatus] = useState<Status | ''>('')
+  const [activeStatus, setActiveStatus] = useState<Status | ''>(initialStatus)
   const [searchInput, setSearchInput] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [paymentStatus, setPaymentStatus] = useState('all')
+  const [paymentStatus, setPaymentStatus] = useState(initialPayment)
   const [minTotal, setMinTotal] = useState('')
   const [maxTotal, setMaxTotal] = useState('')
   const [city, setCity] = useState('')
@@ -404,13 +437,21 @@ export function OrdersPage() {
 
   // Drawer
   const [drawerOrderId, setDrawerOrderId] = useState<string | null>(null)
+  const [drawerRefreshKey, setDrawerRefreshKey] = useState(0)
   const [drawerData, setDrawerData] = useState<{ order: Order; timeline: TimelineEntry[] } | null>(null)
   const [drawerLoading, setDrawerLoading] = useState(false)
   const [drawerNotes, setDrawerNotes] = useState('')
   const [savingNotes, setSavingNotes] = useState(false)
+  const [updatingPayment, setUpdatingPayment] = useState(false)
 
   // Confirm dialog for cancel/refund transitions
   const [confirmAction, setConfirmAction] = useState<{ ids: string[]; status: Status } | null>(null)
+
+  // Manual status override modal (requires mandatory reason, audited as source: 'manual', override: true)
+  const [overrideOrder, setOverrideOrder] = useState<Order | null>(null)
+  const [overrideStatus, setOverrideStatus] = useState<Status>('confirmed')
+  const [overrideReason, setOverrideReason] = useState('')
+  const [savingOverride, setSavingOverride] = useState(false)
 
   // New order dialog
   const [open, setOpen] = useState(false)
@@ -475,7 +516,7 @@ export function OrdersPage() {
       })
       .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to load order'))
       .finally(() => setDrawerLoading(false))
-  }, [drawerOrderId])
+  }, [drawerOrderId, drawerRefreshKey])
 
   function applyDatePreset(preset: 'today' | '7d' | '30d') {
     const to = new Date()
@@ -533,8 +574,7 @@ export function OrdersPage() {
         toast.success(`Order marked ${formatStatus(status)}`)
         refetch()
         if (drawerOrderId === orderIds[0]) {
-          setDrawerOrderId(null)
-          setDrawerOrderId(orderIds[0])
+          setDrawerRefreshKey((k) => k + 1)
         }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Failed to update status')
@@ -563,7 +603,7 @@ export function OrdersPage() {
   async function handleExportCsv() {
     try {
       const exportPath =
-        '/orders' +
+        '/orders/export' +
         buildQuery({
           status: activeStatus || undefined,
           search: debouncedSearch || undefined,
@@ -575,14 +615,59 @@ export function OrdersPage() {
           city: city || undefined,
           pincode: pincode || undefined,
           courier: courierFilter !== 'all' ? courierFilter : undefined,
-          limit: 10000,
-          offset: 0,
         })
-      const res: OrdersResponse = await apiFetch(exportPath)
+      const res: { orders: Order[]; total: number } = await apiFetch(exportPath)
       downloadCsv(ordersToCsv(res.orders), `orders-${Date.now()}.csv`)
       toast.success(`Exported ${res.orders.length} order${res.orders.length === 1 ? '' : 's'}`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Export failed')
+    }
+  }
+
+  async function handlePaymentStatusUpdate(orderId: string, nextPaymentStatus: string) {
+    setUpdatingPayment(true)
+    try {
+      await apiFetch(`/orders/${orderId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ payment_status: nextPaymentStatus }),
+      })
+      toast.success(`Payment status updated to ${formatStatus(nextPaymentStatus)}`)
+      refetch()
+      if (drawerOrderId === orderId) setDrawerRefreshKey((k) => k + 1)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update payment status')
+    } finally {
+      setUpdatingPayment(false)
+    }
+  }
+
+  async function handleManualOverride(e: FormEvent) {
+    e.preventDefault()
+    if (!overrideOrder) return
+    if (!overrideReason.trim()) {
+      toast.error('Please enter a reason for the manual override')
+      return
+    }
+    setSavingOverride(true)
+    try {
+      await apiFetch(`/orders/${overrideOrder.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: overrideStatus,
+          override: true,
+          override_reason: overrideReason.trim(),
+        }),
+      })
+      toast.success(`Override applied: ${overrideOrder.order_number} → ${formatStatus(overrideStatus)}`)
+      const targetId = overrideOrder.id
+      setOverrideOrder(null)
+      setOverrideReason('')
+      refetch()
+      if (drawerOrderId === targetId) setDrawerRefreshKey((k) => k + 1)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Override failed')
+    } finally {
+      setSavingOverride(false)
     }
   }
 
@@ -694,7 +779,12 @@ export function OrdersPage() {
   return (
     <div className="flex flex-col gap-4 pb-24">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Orders</h1>
+        <div>
+          <h1 className="text-2xl font-semibold">Orders</h1>
+          <p className="text-sm text-muted-foreground">
+            Total orders: <span className="font-semibold text-foreground">{data?.counts.all ?? '—'}</span>
+          </p>
+        </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={handleExportCsv}>
             <Download />
@@ -820,7 +910,10 @@ export function OrdersPage() {
             <SelectContent>
               <SelectItem value="all">All payments</SelectItem>
               <SelectItem value="unpaid">Unpaid / COD</SelectItem>
+              <SelectItem value="pending">Pending</SelectItem>
               <SelectItem value="paid">Paid</SelectItem>
+              <SelectItem value="failed">Failed</SelectItem>
+              <SelectItem value="partially_refunded">Partially Refunded</SelectItem>
               <SelectItem value="refunded">Refunded</SelectItem>
             </SelectContent>
           </Select>
@@ -996,9 +1089,29 @@ export function OrdersPage() {
                             <Eye />
                             View
                           </DropdownMenuItem>
+                          {NEXT_STATUSES[order.status].includes('ready_to_ship') && (
+                            <DropdownMenuItem onClick={() => requestStatusChange([order.id], 'ready_to_ship')}>
+                              <PackageCheck />
+                              Ready to Ship
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem onClick={() => printOrderInvoice(order)}>
                             <Printer />
                             Print invoice
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => printPackingSlip(order)}>
+                            <ClipboardList />
+                            Print packing slip
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => {
+                              setOverrideOrder(order)
+                              setOverrideStatus(order.status)
+                              setOverrideReason('')
+                            }}
+                          >
+                            <ShieldAlert />
+                            Manual override
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             variant="destructive"
@@ -1067,6 +1180,9 @@ export function OrdersPage() {
           <Button size="sm" variant="outline" onClick={() => requestStatusChange([...selectedIds], 'packed')}>
             Mark as Packed
           </Button>
+          <Button size="sm" variant="outline" onClick={() => requestStatusChange([...selectedIds], 'ready_to_ship')}>
+            Mark Ready to Ship
+          </Button>
           <Button size="sm" variant="outline" onClick={() => requestStatusChange([...selectedIds], 'shipped')}>
             Mark as Shipped
           </Button>
@@ -1113,6 +1229,55 @@ export function OrdersPage() {
         </DialogContent>
       </Dialog>
 
+      {/* ── Manual Status Override Modal ── */}
+      <Dialog open={overrideOrder !== null} onOpenChange={(next) => !next && setOverrideOrder(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Manual Status Override — {overrideOrder?.order_number}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleManualOverride} className="flex flex-col gap-4">
+            <p className="text-sm text-muted-foreground">
+              Current status: <strong className="text-foreground capitalize">{overrideOrder ? formatStatus(overrideOrder.status) : ''}</strong>.
+              Manual overrides bypass standard transition rules and are permanently recorded in the audit log.
+            </p>
+            <div className="flex flex-col gap-2">
+              <Label>Target status</Label>
+              <Select value={overrideStatus} onValueChange={(v) => v && setOverrideStatus(v as Status)}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STATUSES.map((s) => (
+                    <SelectItem key={s} value={s}>
+                      {formatStatus(s)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="override-reason">Mandatory reason</Label>
+              <Textarea
+                id="override-reason"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                placeholder="Explain why this status override is required (e.g. courier confirmed delivery offline)…"
+                required
+                rows={3}
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setOverrideOrder(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingOverride}>
+                {savingOverride ? 'Applying…' : 'Apply override'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {/* ── Order detail drawer ── */}
       <Sheet open={drawerOrderId !== null} onOpenChange={(next) => !next && setDrawerOrderId(null)}>
         <SheetContent>
@@ -1128,14 +1293,36 @@ export function OrdersPage() {
               </SheetHeader>
 
               <div className="flex flex-1 flex-col gap-5 overflow-y-auto">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => printOrderInvoice(drawerData.order)}>
                     <Printer />
-                    Print invoice
+                    Invoice (GST)
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => printPackingSlip(drawerData.order)}>
+                    <ClipboardList />
+                    Packing slip
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => printShippingLabel(drawerData.order)}>
                     <Printer />
-                    Print shipping label
+                    Shipping label
+                  </Button>
+                  {NEXT_STATUSES[drawerData.order.status].includes('ready_to_ship') && (
+                    <Button size="sm" onClick={() => requestStatusChange([drawerData.order.id], 'ready_to_ship')}>
+                      <PackageCheck />
+                      Ready to Ship
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setOverrideOrder(drawerData.order)
+                      setOverrideStatus(drawerData.order.status)
+                      setOverrideReason('')
+                    }}
+                  >
+                    <ShieldAlert />
+                    Override
                   </Button>
                 </div>
 
@@ -1192,26 +1379,64 @@ export function OrdersPage() {
 
                 <div>
                   <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Payment</h3>
-                  <div className="flex items-center gap-2">
-                    <Badge variant="outline" className={paymentBadge(drawerData.order).className}>
-                      {paymentBadge(drawerData.order).label}
-                    </Badge>
-                    <span className="text-sm text-muted-foreground">{drawerData.order.payment_method ?? 'Not recorded'}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className={paymentBadge(drawerData.order).className}>
+                        {paymentBadge(drawerData.order).label}
+                      </Badge>
+                      <span className="text-sm text-muted-foreground uppercase">{drawerData.order.payment_method ?? 'Not recorded'}</span>
+                    </div>
+                    <Select
+                      value={drawerData.order.payment_status ?? 'unpaid'}
+                      disabled={updatingPayment}
+                      onValueChange={(v) => v && v !== drawerData.order.payment_status && handlePaymentStatusUpdate(drawerData.order.id, v)}
+                    >
+                      <SelectTrigger size="sm" className="w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="unpaid">Unpaid</SelectItem>
+                        <SelectItem value="pending">Pending</SelectItem>
+                        <SelectItem value="paid">Paid</SelectItem>
+                        <SelectItem value="failed">Failed</SelectItem>
+                        <SelectItem value="partially_refunded">Partially Refunded</SelectItem>
+                        <SelectItem value="refunded">Refunded</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
+                  {drawerData.order.razorpay_payment_id && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Razorpay Payment ID: <span className="font-mono">{drawerData.order.razorpay_payment_id}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Status timeline</h3>
+                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Status &amp; Audit Timeline</h3>
                   {drawerData.timeline.length === 0 ? (
                     <p className="text-sm text-muted-foreground">No status changes recorded yet.</p>
                   ) : (
                     <div className="flex flex-col gap-2">
                       {drawerData.timeline.map((entry) => (
-                        <div key={entry.id} className="flex flex-col text-sm">
-                          <span>
-                            {entry.details?.old_status ? `${formatStatus(entry.details.old_status)} → ` : ''}
-                            {formatStatus(entry.details?.new_status ?? '')}
-                          </span>
+                        <div key={entry.id} className="flex flex-col rounded-md border p-2 text-sm">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>
+                              {entry.action === 'payment_status_change'
+                                ? `Payment: ${formatStatus(entry.details?.old_payment_status ?? '')} → ${formatStatus(entry.details?.new_payment_status ?? '')}`
+                                : `${entry.details?.old_status ? `${formatStatus(entry.details.old_status)} → ` : ''}${formatStatus(entry.details?.new_status ?? '')}`}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              {entry.details?.override && <Badge variant="destructive" className="text-[10px]">Override</Badge>}
+                              {entry.details?.source && (
+                                <Badge variant="outline" className="text-[10px] capitalize">
+                                  {entry.details.source}
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                          {entry.details?.reason && (
+                            <span className="mt-0.5 text-xs text-foreground">Reason: {entry.details.reason}</span>
+                          )}
                           <span className="text-xs text-muted-foreground">
                             {new Date(entry.created_at).toLocaleString('en-IN')}
                             {entry.actor_email ? ` · ${entry.actor_email}` : ''}

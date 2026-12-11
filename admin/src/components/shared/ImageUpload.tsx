@@ -4,27 +4,35 @@ import { apiFetch } from '@/lib/api'
 import { toast } from 'sonner'
 import { ImagePlus, Loader2, X } from 'lucide-react'
 
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif'])
+const MAX_FILE_BYTES = 10 * 1024 * 1024 // 10 MB
+
 interface ImageUploadProps {
   value: string
   onChange: (url: string) => void
   folder?: string
-  // 'tile' renders a compact square (click or drop to upload, hover to replace/remove) for
-  // dense grids like the product photo slots; 'row' is the default preview + buttons layout.
   variant?: 'row' | 'tile'
 }
 
-// Reads the selected file as a base64 data URI, POSTs it to /api/upload/image (which forwards to
-// Cloudinary server-side), and returns the hosted URL. Shows a preview + remove button.
+// Reads the selected file as a base64 data URI, validates MIME/size client-side, POSTs it to
+// /api/upload/image (including file.name), and returns the hosted URL.
 export function ImageUpload({ value, onChange, folder, variant = 'row' }: ImageUploadProps) {
   const [uploading, setUploading] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   async function handleFile(file: File) {
-    if (!file.type.startsWith('image/')) {
-      toast.error('Please choose an image file')
+    if (!ALLOWED_MIME_TYPES.has(file.type)) {
+      toast.error('Unsupported format. Please upload a JPEG, PNG, WebP, or AVIF image.')
+      if (inputRef.current) inputRef.current.value = ''
       return
     }
+    if (file.size > MAX_FILE_BYTES) {
+      toast.error(`"${file.name}" exceeds the 10 MB maximum upload size.`)
+      if (inputRef.current) inputRef.current.value = ''
+      return
+    }
+
     setUploading(true)
     try {
       const dataUri = await new Promise<string>((resolve, reject) => {
@@ -35,7 +43,7 @@ export function ImageUpload({ value, onChange, folder, variant = 'row' }: ImageU
       })
       const res = await apiFetch('/upload/image', {
         method: 'POST',
-        body: JSON.stringify({ image: dataUri, folder }),
+        body: JSON.stringify({ image: dataUri, folder, filename: file.name }),
       })
       onChange(res.url)
       toast.success('Image uploaded')
@@ -51,7 +59,7 @@ export function ImageUpload({ value, onChange, folder, variant = 'row' }: ImageU
     <input
       ref={inputRef}
       type="file"
-      accept="image/*"
+      accept="image/jpeg,image/png,image/webp,image/avif"
       className="hidden"
       onChange={(e) => {
         const file = e.target.files?.[0]

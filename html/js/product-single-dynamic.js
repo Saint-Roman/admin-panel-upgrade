@@ -39,6 +39,42 @@
     var slug = SaintRomanRoute.param(/^\/product\/([^/?#]+)/, 'slug');
     var currentProduct = null;
 
+    var VISITOR_STORAGE_KEY = 'saint_roman_visitor_id';
+    function getVisitorId() {
+        try {
+            var id = localStorage.getItem(VISITOR_STORAGE_KEY);
+            if (!id) {
+                id = (window.crypto && crypto.randomUUID)
+                    ? crypto.randomUUID()
+                    : 'v_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+                localStorage.setItem(VISITOR_STORAGE_KEY, id);
+            }
+            return id;
+        } catch (e) {
+            return 'v_anon_' + Date.now().toString(36);
+        }
+    }
+
+    function recordRecentlyViewed(product) {
+        if (!product || !product.id) return;
+        var visitorId = getVisitorId();
+        var sessionPromise = (typeof SaintRomanAuth !== 'undefined' && SaintRomanAuth.getSession)
+            ? SaintRomanAuth.getSession().catch(function () { return null; })
+            : Promise.resolve(null);
+
+        sessionPromise.then(function (session) {
+            var headers = { 'Content-Type': 'application/json' };
+            if (session && session.access_token) {
+                headers.Authorization = 'Bearer ' + session.access_token;
+            }
+            fetch(API_BASE + '/recently-viewed', {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ product_id: product.id, visitor_id: visitorId }),
+            }).catch(function () { /* best-effort tracking */ });
+        });
+    }
+
     // Currently selected real variant (set by renderVariantPicker below, updated whenever the
     // shopper changes the colour/size radios). Add To Cart must use this — never
     // product_variants[0] — otherwise every product behaves as if only its first admin-entered
@@ -627,41 +663,89 @@
 
     function initWishlistButton(product) {
         var btn = document.getElementById('product-wishlist-btn');
-        if (!btn || typeof SaintRomanAuth === 'undefined') return;
+        if (!btn) return;
 
-        SaintRomanAuth.getSession().then(function (session) {
-            if (!session) return;
-            return SaintRomanAuth.apiFetch('/wishlist').then(function (json) {
-                var wishlist = (json && json.wishlist) || [];
-                var wishlisted = wishlist.some(function (item) { return item.id === product.id; });
-                setWishlistState(btn, wishlisted);
-            });
+        var visitorId = getVisitorId();
+        var getSession = (typeof SaintRomanAuth !== 'undefined' && SaintRomanAuth.getSession)
+            ? function () { return SaintRomanAuth.getSession().catch(function () { return null; }); }
+            : function () { return Promise.resolve(null); };
+
+        getSession().then(function (session) {
+            if (session) {
+                return SaintRomanAuth.apiFetch('/wishlist/merge', {
+                    method: 'POST',
+                    body: JSON.stringify({ visitor_id: visitorId }),
+                }).catch(function () { return null; }).then(function () {
+                    return SaintRomanAuth.apiFetch('/wishlist').then(function (json) {
+                        var wishlist = (json && json.wishlist) || [];
+                        var wishlisted = wishlist.some(function (item) { return item.id === product.id; });
+                        setWishlistState(btn, wishlisted);
+                    });
+                });
+            }
+
+            return fetch(API_BASE + '/wishlist?visitor_id=' + encodeURIComponent(visitorId))
+                .then(function (res) { return res.ok ? res.json() : { wishlist: [] }; })
+                .then(function (json) {
+                    var wishlist = (json && json.wishlist) || [];
+                    var wishlisted = wishlist.some(function (item) { return item.id === product.id; });
+                    setWishlistState(btn, wishlisted);
+                })
+                .catch(function () { /* ignore */ });
         });
 
         btn.addEventListener('click', function (e) {
             e.preventDefault();
 
-            SaintRomanAuth.getSession().then(function (session) {
-                if (!session) {
-                    window.location.href = '/login';
+            getSession().then(function (session) {
+                var isRemoving = btn.classList.contains('active');
+                if (session) {
+                    if (isRemoving) {
+                        SaintRomanAuth.apiFetch('/wishlist/' + product.id, { method: 'DELETE' }).then(function (json) {
+                            if (!json || !json.success) return;
+                            setWishlistState(btn, false);
+                            showToast('Removed from wishlist');
+                        });
+                    } else {
+                        SaintRomanAuth.apiFetch('/wishlist', {
+                            method: 'POST',
+                            body: JSON.stringify({ product_id: product.id }),
+                        }).then(function (json) {
+                            if (!json || !json.success) return;
+                            setWishlistState(btn, true);
+                            showToast('Added to wishlist');
+                        });
+                    }
                     return;
                 }
 
-                if (btn.classList.contains('active')) {
-                    SaintRomanAuth.apiFetch('/wishlist/' + product.id, { method: 'DELETE' }).then(function (json) {
-                        if (!json || !json.success) return;
-                        setWishlistState(btn, false);
-                        showToast('Removed from wishlist');
-                    });
+                // Guest wishlist fallback via visitor_id
+                if (isRemoving) {
+                    fetch(API_BASE + '/wishlist/' + encodeURIComponent(product.id) + '?visitor_id=' + encodeURIComponent(visitorId), {
+                        method: 'DELETE',
+                    })
+                        .then(function (res) { return res.json(); })
+                        .then(function (json) {
+                            if (!json || !json.success) return;
+                            setWishlistState(btn, false);
+                            showToast('Removed from wishlist');
+                        });
                 } else {
-                    SaintRomanAuth.apiFetch('/wishlist', {
+                    fetch(API_BASE + '/wishlist', {
                         method: 'POST',
-                        body: JSON.stringify({ product_id: product.id }),
-                    }).then(function (json) {
-                        if (!json || !json.success) return;
-                        setWishlistState(btn, true);
-                        showToast('Added to wishlist');
-                    });
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            visitor_id: visitorId,
+                            product_id: product.id,
+                            variant_id: selectedVariant ? selectedVariant.id : null,
+                        }),
+                    })
+                        .then(function (res) { return res.json(); })
+                        .then(function (json) {
+                            if (!json || !json.success) return;
+                            setWishlistState(btn, true);
+                            showToast('Added to wishlist');
+                        });
                 }
             });
         });
@@ -819,6 +903,7 @@
             loadRelatedProducts(product);
             initWishlistButton(product);
             initCompareButton(product);
+            recordRecentlyViewed(product);
         })
         .catch(function () {
             document.getElementById('product-title').textContent = 'Product not found';

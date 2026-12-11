@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Search, Package, MoreHorizontal, History, PencilLine, SlidersHorizontal, X, Download, Inbox } from 'lucide-react'
+import {
+  Search,
+  Package,
+  MoreHorizontal,
+  History,
+  PencilLine,
+  SlidersHorizontal,
+  X,
+  Download,
+  Inbox,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -40,8 +50,6 @@ import { formatCurrency } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 
-// ─── Types ──────────────────────────────────────────────────────────────
-
 type StockStatus = 'in_stock' | 'low_stock' | 'out_of_stock'
 
 interface Product {
@@ -54,19 +62,28 @@ interface Product {
 interface Variant {
   id: string
   sku: string | null
+  barcode: string | null
   size: string | null
+  cup_size: string | null
   color: string | null
   price: number
   stock_quantity: number
   reserved_quantity: number
+  inbound_quantity: number
+  damaged_quantity: number
+  quarantined_quantity: number
+  safety_stock: number
+  lead_time_days: number
   low_stock_threshold: number | null
   available: number
   status: StockStatus
+  avg_daily_demand: number
+  reorder_point: number
+  suggested_reorder_qty: number
+  days_of_cover: number | null
   product: Product | null
 }
 
-// Mirrors DEFAULT_LOW_STOCK_THRESHOLD in server/lib/stockStatus.js — shown as the effective
-// threshold when a variant has no custom low_stock_threshold set.
 const DEFAULT_LOW_STOCK_THRESHOLD = 10
 
 interface InventoryResponse {
@@ -83,6 +100,8 @@ interface Adjustment {
   id: string
   change_quantity: number
   reason: string
+  bucket?: string
+  balance_after?: number | null
   note: string | null
   actor_email: string | null
   created_at: string
@@ -113,7 +132,11 @@ function reasonLabel(value: string) {
   return REASONS.find((r) => r.value === value)?.label ?? value.replace(/_/g, ' ')
 }
 
-// ─── Small pure helpers ─────────────────────────────────────────────────
+function formatVariantLabel(v: Pick<Variant, 'size' | 'cup_size' | 'color'> | null | undefined) {
+  if (!v) return '—'
+  const sizePart = v.cup_size ? `${v.size ?? ''}${v.cup_size}` : v.size
+  return [sizePart, v.color].filter(Boolean).join(' / ') || '—'
+}
 
 function formatRelativeTime(iso: string) {
   const diffMs = Date.now() - new Date(iso).getTime()
@@ -152,20 +175,42 @@ function downloadCsv(csv: string, filename: string) {
 }
 
 function variantsToCsv(variants: Variant[]) {
-  const header = ['Product', 'Variant', 'SKU', 'On hand', 'Reserved', 'Available', 'Status']
+  const header = [
+    'Product',
+    'Size',
+    'Cup Size',
+    'Color',
+    'SKU',
+    'On hand',
+    'Reserved',
+    'Available (ATS)',
+    'Inbound',
+    'Damaged',
+    'Quarantined',
+    'Safety Stock',
+    'Reorder Point',
+    'Suggested Reorder Qty',
+    'Status',
+  ]
   const rows = variants.map((v) => [
     v.product?.name ?? '',
-    [v.size, v.color].filter(Boolean).join(' / '),
+    v.size ?? '',
+    v.cup_size ?? '',
+    v.color ?? '',
     v.sku ?? '',
     String(v.stock_quantity),
     String(v.reserved_quantity),
     String(v.available),
+    String(v.inbound_quantity ?? 0),
+    String(v.damaged_quantity ?? 0),
+    String(v.quarantined_quantity ?? 0),
+    String(v.safety_stock ?? 0),
+    String(v.reorder_point ?? 0),
+    String(v.suggested_reorder_qty ?? 0),
     STATUS_META[v.status].label,
   ])
   return [header, ...rows].map((r) => r.map((cell) => csvEscape(String(cell))).join(',')).join('\n')
 }
-
-// ─── Small subcomponents ────────────────────────────────────────────────
 
 function StatCard({ label, value, accent }: { label: string; value: number; accent?: string }) {
   return (
@@ -218,8 +263,6 @@ function EmptyState({ label, columns }: { label: string; columns: number }) {
   )
 }
 
-// ─── Page ───────────────────────────────────────────────────────────────
-
 export function InventoryPage() {
   const [activeStatus, setActiveStatus] = useState<StockStatus | ''>('')
   const [categoryFilter, setCategoryFilter] = useState('all')
@@ -252,10 +295,12 @@ export function InventoryPage() {
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
 
-  // Threshold dialog
-  const [thresholdTarget, setThresholdTarget] = useState<Variant | null>(null)
+  // Planning / Threshold dialog
+  const [planningTarget, setPlanningTarget] = useState<Variant | null>(null)
   const [thresholdValue, setThresholdValue] = useState('')
-  const [savingThreshold, setSavingThreshold] = useState(false)
+  const [safetyStockValue, setSafetyStockValue] = useState('0')
+  const [leadTimeValue, setLeadTimeValue] = useState('7')
+  const [savingPlanning, setSavingPlanning] = useState(false)
 
   // History drawer
   const [historyVariant, setHistoryVariant] = useState<Variant | null>(null)
@@ -302,7 +347,7 @@ export function InventoryPage() {
         method: 'POST',
         body: JSON.stringify({ variant_id: target.id, change_quantity: delta, reason, note: note || null }),
       })
-      toast.success('Stock updated')
+      toast.success('Stock updated atomically in ledger')
       setTarget(null)
       refetch()
     } catch (err) {
@@ -312,27 +357,33 @@ export function InventoryPage() {
     }
   }
 
-  function openThreshold(variant: Variant) {
-    setThresholdTarget(variant)
+  function openPlanning(variant: Variant) {
+    setPlanningTarget(variant)
     setThresholdValue(variant.low_stock_threshold != null ? String(variant.low_stock_threshold) : '')
+    setSafetyStockValue(String(variant.safety_stock ?? 0))
+    setLeadTimeValue(String(variant.lead_time_days ?? 7))
   }
 
-  async function handleSaveThreshold(e: FormEvent) {
+  async function handleSavePlanning(e: FormEvent) {
     e.preventDefault()
-    if (!thresholdTarget) return
-    setSavingThreshold(true)
+    if (!planningTarget) return
+    setSavingPlanning(true)
     try {
-      await apiFetch(`/inventory/${thresholdTarget.id}/threshold`, {
+      await apiFetch(`/inventory/${planningTarget.id}/planning`, {
         method: 'PUT',
-        body: JSON.stringify({ low_stock_threshold: thresholdValue === '' ? null : Number(thresholdValue) }),
+        body: JSON.stringify({
+          low_stock_threshold: thresholdValue === '' ? null : Number(thresholdValue),
+          safety_stock: Number(safetyStockValue) || 0,
+          lead_time_days: Math.max(1, Number(leadTimeValue) || 7),
+        }),
       })
-      toast.success('Alert threshold saved')
-      setThresholdTarget(null)
+      toast.success('Replenishment & alert settings saved')
+      setPlanningTarget(null)
       refetch()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to save threshold')
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings')
     } finally {
-      setSavingThreshold(false)
+      setSavingPlanning(false)
     }
   }
 
@@ -342,16 +393,20 @@ export function InventoryPage() {
     toast.success(`Exported ${data.variants.length} row${data.variants.length === 1 ? '' : 's'}`)
   }
 
-  const columnCount = 7
+  const columnCount = 11
   const counts = data?.counts
   const unitsOnHand = data?.variants.reduce((sum, v) => sum + v.stock_quantity, 0) ?? 0
+  const unitsAvailable = data?.variants.reduce((sum, v) => sum + v.available, 0) ?? 0
+  const unitsInbound = data?.variants.reduce((sum, v) => sum + (v.inbound_quantity || 0), 0) ?? 0
 
   return (
     <div className="flex flex-col gap-4 pb-24">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold">Inventory</h1>
-          <p className="text-sm text-muted-foreground">Stock on hand across every product variant.</p>
+          <p className="text-sm text-muted-foreground">
+            Multi-bucket variant stock ledger (On Hand, Reserved, ATS, Inbound, Damaged, Quarantined) &amp; replenishment.
+          </p>
         </div>
         <Button variant="outline" onClick={handleExportCsv} disabled={!data}>
           <Download />
@@ -359,20 +414,20 @@ export function InventoryPage() {
         </Button>
       </div>
 
-      {/* ── Stat tiles ── */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
         <StatCard label="Total SKUs" value={counts?.all ?? 0} />
-        <StatCard label="Units on hand" value={unitsOnHand} />
+        <StatCard label="On Hand" value={unitsOnHand} />
+        <StatCard label="Available (ATS)" value={unitsAvailable} accent="text-emerald-600 dark:text-emerald-400" />
+        <StatCard label="Inbound (PO)" value={unitsInbound} />
         <StatCard label="Low Stock" value={counts?.low_stock ?? 0} accent="text-amber-600 dark:text-amber-400" />
         <StatCard label="Out of Stock" value={counts?.out_of_stock ?? 0} accent="text-red-600 dark:text-red-400" />
       </div>
 
-      {/* ── Toolbar: search + category filter ── */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Search product name or SKU…"
+            placeholder="Search product name, SKU, or barcode…"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             className="pl-8"
@@ -401,7 +456,6 @@ export function InventoryPage() {
         )}
       </div>
 
-      {/* ── Stock status pill tabs ── */}
       <div className="flex flex-wrap items-center gap-1.5">
         {STATUS_TABS.map((tab) => {
           const count = tab.value === '' ? counts?.all : counts?.[tab.value]
@@ -429,21 +483,24 @@ export function InventoryPage() {
 
       {error && (
         <p className="text-sm text-destructive">
-          Couldn't load inventory — connect Supabase and run the Phase 3 schema to enable this.
+          Couldn't load inventory — connect Supabase and run the latest inventory migrations to enable this.
         </p>
       )}
 
-      {/* ── Table ── */}
       <div className="rounded-xl border">
         <Table>
           <TableHeader>
             <TableRow className="[&>th]:h-8 [&>th]:py-1">
               <TableHead>Product</TableHead>
-              <TableHead>Variant</TableHead>
+              <TableHead>Variant (Size / Cup / Color)</TableHead>
               <TableHead>SKU</TableHead>
               <TableHead>On hand</TableHead>
               <TableHead>Reserved</TableHead>
-              <TableHead>Available</TableHead>
+              <TableHead>Available (ATS)</TableHead>
+              <TableHead>Inbound</TableHead>
+              <TableHead>Damaged / Quar.</TableHead>
+              <TableHead>Safety</TableHead>
+              <TableHead>Reorder Suggestion</TableHead>
               <TableHead className="w-8" />
             </TableRow>
           </TableHeader>
@@ -458,7 +515,10 @@ export function InventoryPage() {
               data?.variants.map((variant) => (
                 <TableRow
                   key={variant.id}
-                  className={cn('[&>td]:py-2', variant.status === 'out_of_stock' && 'bg-destructive/5 hover:bg-destructive/10')}
+                  className={cn(
+                    '[&>td]:py-2',
+                    variant.status === 'out_of_stock' && 'bg-destructive/5 hover:bg-destructive/10'
+                  )}
                 >
                   <TableCell>
                     <div className="flex items-center gap-2">
@@ -471,10 +531,8 @@ export function InventoryPage() {
                       </div>
                     </div>
                   </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {[variant.size, variant.color].filter(Boolean).join(' / ') || '—'}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">{variant.sku ?? '—'}</TableCell>
+                  <TableCell className="text-muted-foreground">{formatVariantLabel(variant)}</TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">{variant.sku ?? '—'}</TableCell>
                   <TableCell>{variant.stock_quantity}</TableCell>
                   <TableCell>{variant.reserved_quantity}</TableCell>
                   <TableCell>
@@ -483,7 +541,26 @@ export function InventoryPage() {
                         {variant.available} · {STATUS_META[variant.status].label}
                       </Badge>
                       <span className="text-[11px] text-muted-foreground">
-                        Alert below {variant.low_stock_threshold ?? DEFAULT_LOW_STOCK_THRESHOLD}
+                        Alert ≤ {variant.low_stock_threshold ?? DEFAULT_LOW_STOCK_THRESHOLD}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell>{variant.inbound_quantity ?? 0}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {variant.damaged_quantity ?? 0} / {variant.quarantined_quantity ?? 0}
+                  </TableCell>
+                  <TableCell>{variant.safety_stock ?? 0}</TableCell>
+                  <TableCell>
+                    <div className="flex flex-col text-xs">
+                      {variant.suggested_reorder_qty > 0 ? (
+                        <Badge variant="outline" className="w-fit border-amber-500/40 text-amber-600 dark:text-amber-400">
+                          Order +{variant.suggested_reorder_qty}
+                        </Badge>
+                      ) : (
+                        <span className="text-muted-foreground">Healthy</span>
+                      )}
+                      <span className="text-[11px] text-muted-foreground">
+                        ROP {variant.reorder_point} · {variant.days_of_cover !== null ? `${variant.days_of_cover}d cover` : 'No recent demand'}
                       </span>
                     </div>
                   </TableCell>
@@ -497,13 +574,13 @@ export function InventoryPage() {
                           <PencilLine />
                           Adjust stock
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => openThreshold(variant)}>
+                        <DropdownMenuItem onClick={() => openPlanning(variant)}>
                           <SlidersHorizontal />
-                          Set alert threshold
+                          Alert &amp; reorder rules
                         </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => setHistoryVariant(variant)}>
                           <History />
-                          View history
+                          View ledger history
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -514,11 +591,13 @@ export function InventoryPage() {
         </Table>
       </div>
 
-      {/* ── Adjust stock dialog ── */}
+      {/* Adjust stock dialog */}
       <Dialog open={target !== null} onOpenChange={(next) => !next && setTarget(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Adjust stock — {target?.product?.name}</DialogTitle>
+            <DialogTitle>
+              Adjust stock — {target?.product?.name} ({formatVariantLabel(target)})
+            </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleAdjust} className="flex flex-col gap-4">
             <div className="flex flex-col gap-2">
@@ -533,7 +612,8 @@ export function InventoryPage() {
               />
               {target && changeQuantity && !Number.isNaN(Number(changeQuantity)) && Number(changeQuantity) !== 0 && (
                 <p className="text-xs text-muted-foreground">
-                  {target.stock_quantity} → {Math.max(0, target.stock_quantity + Number(changeQuantity))} on hand
+                  On hand: {target.stock_quantity} → {target.stock_quantity + Number(changeQuantity)} · Available:{' '}
+                  {target.available} → {target.available + Number(changeQuantity)}
                 </p>
               )}
             </div>
@@ -565,15 +645,17 @@ export function InventoryPage() {
         </DialogContent>
       </Dialog>
 
-      {/* ── Alert threshold dialog ── */}
-      <Dialog open={thresholdTarget !== null} onOpenChange={(next) => !next && setThresholdTarget(null)}>
+      {/* Planning & threshold dialog */}
+      <Dialog open={planningTarget !== null} onOpenChange={(next) => !next && setPlanningTarget(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Low stock alert threshold — {thresholdTarget?.product?.name}</DialogTitle>
+            <DialogTitle>
+              Alert &amp; Replenishment — {planningTarget?.product?.name} ({formatVariantLabel(planningTarget)})
+            </DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleSaveThreshold} className="flex flex-col gap-4">
+          <form onSubmit={handleSavePlanning} className="flex flex-col gap-4">
             <div className="flex flex-col gap-2">
-              <Label htmlFor="threshold">Alert when stock on hand falls to or below</Label>
+              <Label htmlFor="threshold">Low-stock alert threshold (ATS)</Label>
               <Input
                 id="threshold"
                 type="number"
@@ -583,27 +665,46 @@ export function InventoryPage() {
                 onChange={(e) => setThresholdValue(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                Leave empty to use the store default ({DEFAULT_LOW_STOCK_THRESHOLD} units). Set this higher for
-                fast-moving SKUs you don't want to run out of, lower for slow ones.
+                Leave empty for store default ({DEFAULT_LOW_STOCK_THRESHOLD} units available).
               </p>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="safety-stock">Safety Stock</Label>
+                <Input
+                  id="safety-stock"
+                  type="number"
+                  min={0}
+                  value={safetyStockValue}
+                  onChange={(e) => setSafetyStockValue(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="lead-time">Supplier Lead Time (days)</Label>
+                <Input
+                  id="lead-time"
+                  type="number"
+                  min={1}
+                  value={leadTimeValue}
+                  onChange={(e) => setLeadTimeValue(e.target.value)}
+                />
+              </div>
+            </div>
             <DialogFooter>
-              <Button type="submit" disabled={savingThreshold}>
-                {savingThreshold ? 'Saving…' : 'Save threshold'}
+              <Button type="submit" disabled={savingPlanning}>
+                {savingPlanning ? 'Saving…' : 'Save rules'}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* ── Adjustment history drawer ── */}
+      {/* Ledger history drawer */}
       <Sheet open={historyVariant !== null} onOpenChange={(next) => !next && setHistoryVariant(null)}>
         <SheetContent>
           <SheetHeader>
             <SheetTitle>{historyVariant?.product?.name}</SheetTitle>
-            <SheetDescription>
-              {[historyVariant?.size, historyVariant?.color].filter(Boolean).join(' / ') || 'Stock adjustment history'}
-            </SheetDescription>
+            <SheetDescription>{formatVariantLabel(historyVariant)} · Stock movement ledger</SheetDescription>
           </SheetHeader>
 
           <div className="flex flex-1 flex-col gap-2 overflow-y-auto">
@@ -615,13 +716,22 @@ export function InventoryPage() {
               history?.map((a) => (
                 <div key={a.id} className="flex flex-col gap-0.5 rounded-lg border p-2.5 text-sm">
                   <div className="flex items-center justify-between">
-                    <span className={cn('font-medium', a.change_quantity > 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400')}>
+                    <span
+                      className={cn(
+                        'font-medium',
+                        a.change_quantity > 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                      )}
+                    >
                       {a.change_quantity > 0 ? '+' : ''}
                       {a.change_quantity}
+                      {a.balance_after !== undefined && a.balance_after !== null ? ` (bal ${a.balance_after})` : ''}
                     </span>
                     <span className="text-xs text-muted-foreground">{formatRelativeTime(a.created_at)}</span>
                   </div>
-                  <span className="text-xs text-muted-foreground">{reasonLabel(a.reason)}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {reasonLabel(a.reason)}
+                    {a.bucket ? ` · ${a.bucket}` : ''}
+                  </span>
                   {a.note && <span className="text-xs">{a.note}</span>}
                   {a.actor_email && <span className="text-xs text-muted-foreground">by {a.actor_email}</span>}
                 </div>

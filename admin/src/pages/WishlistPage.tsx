@@ -162,6 +162,22 @@ export function WishlistPage() {
         </Card>
       </div>
 
+      {data && data.product_counts.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm font-medium">Trending Wishlisted Products</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {data.product_counts.slice(0, 5).map((p) => (
+              <Badge key={p.product_id} variant="secondary" className="gap-1.5 py-1">
+                <span>{p.product_name}</span>
+                <span className="font-semibold">{p.total_wishlists} saves</span>
+              </Badge>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-52 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />

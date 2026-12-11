@@ -995,4 +995,80 @@ router.post('/cycle-counts/:id/approve', requireAuth, requirePermission('invento
   res.json({ cycle_count: data });
 });
 
+router.get('/supplier-scorecard', requireAuth, requirePermission('inventory.view'), async (_req, res) => {
+  const [{ data: suppliers, error: sErr }, { data: pos, error: pErr }, { data: poLines, error: lErr }] =
+    await Promise.all([
+      supabaseAdmin.from('suppliers').select('id, name, code, lead_time_days').order('name'),
+      supabaseAdmin.from('purchase_orders').select('id, supplier_id, status, expected_date, created_at, updated_at'),
+      supabaseAdmin.from('purchase_order_lines').select('purchase_order_id, received_qty, damaged_qty'),
+    ]);
+
+  if (sErr || pErr || lErr) {
+    return res.status(500).json({ error: (sErr || pErr || lErr).message });
+  }
+
+  const poById = new Map((pos || []).map((po) => [po.id, po]));
+  const stats = new Map(
+    (suppliers || []).map((s) => [
+      s.id,
+      {
+        supplier_id: s.id,
+        name: s.name,
+        code: s.code,
+        configured_lead_time_days: s.lead_time_days ?? 7,
+        total_pos: 0,
+        received_pos: 0,
+        on_time_pos: 0,
+        total_received_units: 0,
+        total_damaged_units: 0,
+        lead_time_samples: [],
+      },
+    ])
+  );
+
+  for (const po of pos || []) {
+    const entry = stats.get(po.supplier_id);
+    if (!entry) continue;
+    entry.total_pos += 1;
+    if (po.status === 'received' || po.status === 'partially_received') {
+      entry.received_pos += 1;
+      const receivedAt = po.updated_at ? new Date(po.updated_at) : null;
+      const expectedAt = po.expected_date ? new Date(po.expected_date) : null;
+      if (receivedAt && expectedAt && receivedAt <= expectedAt) {
+        entry.on_time_pos += 1;
+      }
+      if (receivedAt && po.created_at) {
+        const days = Math.max(0, (receivedAt.getTime() - new Date(po.created_at).getTime()) / (1000 * 60 * 60 * 24));
+        entry.lead_time_samples.push(days);
+      }
+    }
+  }
+
+  for (const line of poLines || []) {
+    const po = line.purchase_order_id ? poById.get(line.purchase_order_id) : null;
+    if (!po) continue;
+    const entry = stats.get(po.supplier_id);
+    if (!entry) continue;
+    entry.total_received_units += Number(line.received_qty || 0);
+    entry.total_damaged_units += Number(line.damaged_qty || 0);
+  }
+
+  const scorecard = Array.from(stats.values()).map((s) => ({
+    supplier_id: s.supplier_id,
+    name: s.name,
+    code: s.code,
+    total_pos: s.total_pos,
+    received_pos: s.received_pos,
+    on_time_rate: s.received_pos > 0 ? Math.round((s.on_time_pos / s.received_pos) * 100) : null,
+    damaged_rate:
+      s.total_received_units > 0 ? Math.round((s.total_damaged_units / s.total_received_units) * 1000) / 10 : 0,
+    avg_lead_time_days:
+      s.lead_time_samples.length > 0
+        ? Math.round((s.lead_time_samples.reduce((a, b) => a + b, 0) / s.lead_time_samples.length) * 10) / 10
+        : s.configured_lead_time_days,
+  }));
+
+  res.json({ scorecard });
+});
+
 export default router;

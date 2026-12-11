@@ -14,6 +14,9 @@ import {
   CopyCheck,
   Tags as TagsIcon,
   Wand2,
+  Download,
+  Upload,
+  History as HistoryIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -77,6 +80,7 @@ interface Spec {
 
 interface ProductImage {
   id?: string
+  variant_id?: string | null
   color: string | null
   url: string
   alt_text?: string | null
@@ -107,11 +111,48 @@ interface Product {
   country_of_origin: string | null
   discreet_packaging: boolean
   status: 'draft' | 'active' | 'archived'
+  publish_at?: string | null
+  unpublish_at?: string | null
   category: Category | null
   product_variants: Variant[]
   product_images: ProductImage[]
   tags: string[]
   specifications: Record<string, string> | null
+}
+
+interface BulkActionResult {
+  id: string
+  name: string
+  ok: boolean
+  message?: string
+  error?: string
+}
+
+interface ProductHistoryEvent {
+  id: string
+  source: string
+  action: string
+  actor_email: string | null
+  created_at: string
+  summary: string
+  details?: {
+    changes?: { field: string; from: unknown; to: unknown; sku?: string }[]
+    change_quantity?: number
+    reason?: string
+    note?: string
+    sku?: string
+    tag?: string
+  }
+}
+
+interface CsvPreviewRow {
+  row: number
+  product_name: string
+  slug: string
+  variant_sku: string
+  category: string
+  ok: boolean
+  errors: string[]
 }
 
 interface DuplicateGroup {
@@ -230,6 +271,141 @@ function buildSkuBase(catName: string, color?: string, size?: string, cupSize?: 
   return parts.join('-')
 }
 
+function csvCell(val: unknown) {
+  const s = String(val ?? '')
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function productsToCsv(products: Product[]) {
+  const headers = [
+    'product_name',
+    'slug',
+    'category',
+    'status',
+    'base_price',
+    'product_sku',
+    'variant_sku',
+    'size',
+    'cup_size',
+    'color',
+    'variant_price',
+    'stock_quantity',
+    'fabric_composition',
+    'care_instructions',
+  ]
+  const lines = [headers.join(',')]
+  for (const p of products) {
+    const vars = p.product_variants && p.product_variants.length > 0 ? p.product_variants : [emptyVariant]
+    for (const v of vars) {
+      lines.push(
+        [
+          p.name,
+          p.slug,
+          p.category?.name ?? '',
+          p.status,
+          p.base_price,
+          p.sku ?? '',
+          v.sku ?? '',
+          v.size ?? '',
+          v.cup_size ?? '',
+          v.color ?? '',
+          v.price ?? p.base_price,
+          v.stock_quantity ?? 0,
+          p.fabric_composition ?? '',
+          p.care_instructions ?? '',
+        ]
+          .map(csvCell)
+          .join(',')
+      )
+    }
+  }
+  return lines.join('\n')
+}
+
+function parseCsvLine(line: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let inQuotes = false
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"'
+        i += 1
+      } else {
+        inQuotes = !inQuotes
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim())
+      cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  out.push(cur.trim())
+  return out
+}
+
+function parseProductCsv(text: string): Record<string, string>[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (lines.length < 2) return []
+  const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().replace(/\s+/g, '_'))
+  return lines.slice(1).map((line) => {
+    const vals = parseCsvLine(line)
+    const row: Record<string, string> = {}
+    headers.forEach((h, idx) => {
+      row[h] = vals[idx] ?? ''
+    })
+    return row
+  })
+}
+
+function toDatetimeLocal(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function printLabelSheet(products: Product[]) {
+  const items = products.flatMap((p) => {
+    const vars = p.product_variants && p.product_variants.length > 0 ? p.product_variants : []
+    if (vars.length > 0) {
+      return vars.map((v) => ({
+        name: p.name,
+        sku: v.sku || p.sku || '—',
+        barcode: v.barcode || p.barcode || '',
+        price: v.price ?? p.base_price,
+      }))
+    }
+    return [{ name: p.name, sku: p.sku || '—', barcode: p.barcode || '', price: p.base_price }]
+  })
+  const win = window.open('', '_blank', 'width=900,height=700')
+  if (!win) return
+  const cards = items
+    .map(
+      (it) => `
+      <div style="border:1px solid #ddd;padding:10px;border-radius:6px;display:flex;flex-direction:column;gap:4px;break-inside:avoid;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <img src="/logo.png" alt="" style="height:18px;object-fit:contain;" onerror="this.style.display='none'" />
+          <span style="font-size:11px;font-weight:600;">₹${Number(it.price || 0).toFixed(0)}</span>
+        </div>
+        <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.name}</div>
+        <div style="font-size:11px;font-family:monospace;">SKU: ${it.sku}</div>
+        <div style="font-size:12px;font-family:monospace;letter-spacing:1px;border-top:1px dashed #ccc;padding-top:4px;">${it.barcode || 'NO BARCODE'}</div>
+      </div>`
+    )
+    .join('')
+  win.document.write(
+    `<html><head><title>Barcode Label Sheet</title></head><body style="font-family:sans-serif;padding:16px;"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">${cards}</div><script>window.onload=()=>window.print();</script></body></html>`
+  )
+  win.document.close()
+}
+
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
     <Card>
@@ -270,6 +446,8 @@ export function ProductsPage() {
   const [countryOfOrigin, setCountryOfOrigin] = useState('')
   const [discreetPackaging, setDiscreetPackaging] = useState(false)
   const [status, setStatus] = useState<Product['status']>('draft')
+  const [publishAt, setPublishAt] = useState('')
+  const [unpublishAt, setUnpublishAt] = useState('')
   const [categoryId, setCategoryId] = useState<string>('')
   const [variants, setVariants] = useState<Variant[]>([{ ...emptyVariant }])
   const [bulkSizes, setBulkSizes] = useState('')
@@ -284,6 +462,27 @@ export function ProductsPage() {
   const [saving, setSaving] = useState(false)
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null)
   const [generatingSkuKey, setGeneratingSkuKey] = useState<string | null>(null)
+
+  // Bulk action controls & per-row results
+  const [bulkCategoryId, setBulkCategoryId] = useState('')
+  const [bulkTag, setBulkTag] = useState('')
+  const [bulkRunning, setBulkRunning] = useState(false)
+  const [bulkResults, setBulkResults] = useState<BulkActionResult[] | null>(null)
+
+  // Product change history timeline
+  const [historyEvents, setHistoryEvents] = useState<ProductHistoryEvent[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+
+  // CSV Import / Export
+  const [csvOpen, setCsvOpen] = useState(false)
+  const [csvRaw, setCsvRaw] = useState('')
+  const [csvParsed, setCsvParsed] = useState<Record<string, string>[]>([])
+  const [csvPreview, setCsvPreview] = useState<{
+    valid_count: number
+    error_count: number
+    rows: CsvPreviewRow[]
+  } | null>(null)
+  const [csvBusy, setCsvBusy] = useState(false)
 
   const selectedCategoryName = useMemo(
     () => categoriesData?.categories.find((c) => c.id === categoryId)?.name ?? '',
@@ -354,6 +553,19 @@ export function ProductsPage() {
     }
   }, [searchParams, data?.products])
 
+  // Load product change history timeline when editing a product
+  useEffect(() => {
+    if (!editingId || !open) {
+      setHistoryEvents([])
+      return
+    }
+    setHistoryLoading(true)
+    apiFetch(`/products/${editingId}/history`)
+      .then((res: { events: ProductHistoryEvent[] }) => setHistoryEvents(res.events || []))
+      .catch(() => setHistoryEvents([]))
+      .finally(() => setHistoryLoading(false))
+  }, [editingId, open])
+
   function stockOf(product: Product) {
     return product.product_variants.reduce((sum, v) => sum + (v.stock_quantity || 0), 0)
   }
@@ -388,6 +600,8 @@ export function ProductsPage() {
     setCountryOfOrigin('')
     setDiscreetPackaging(false)
     setStatus('draft')
+    setPublishAt('')
+    setUnpublishAt('')
     setCategoryId('')
     setVariants([{ ...emptyVariant }])
     setBulkSizes('')
@@ -555,18 +769,102 @@ export function ProductsPage() {
     )
   }
 
-  async function bulkSetStatus(newStatus: Product['status']) {
+  async function runBulkAction(action: 'publish' | 'archive' | 'category' | 'add_tag') {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0) return
+    if (action === 'category' && !bulkCategoryId) {
+      toast.error('Choose a category first')
+      return
+    }
+    if (action === 'add_tag' && !bulkTag.trim()) {
+      toast.error('Enter or select a tag first')
+      return
+    }
+
+    setBulkRunning(true)
     try {
-      await Promise.all(
-        Array.from(selectedIds).map((id) =>
-          apiFetch(`/products/${id}`, { method: 'PUT', body: JSON.stringify({ status: newStatus }) })
-        )
-      )
-      toast.success(`${selectedIds.size} product${selectedIds.size === 1 ? '' : 's'} set to ${newStatus}`)
+      const res = (await apiFetch('/products/bulk-action', {
+        method: 'POST',
+        body: JSON.stringify({
+          product_ids: ids,
+          action,
+          category_id: action === 'category' ? bulkCategoryId : undefined,
+          tag: action === 'add_tag' ? bulkTag.trim() : undefined,
+        }),
+      })) as { results: BulkActionResult[]; succeeded: number; failed: number }
+      setBulkResults(res.results)
+      if (res.failed > 0) {
+        toast.warning(`${res.succeeded} succeeded, ${res.failed} failed validation`)
+      } else {
+        toast.success(`Bulk action applied to ${res.succeeded} product${res.succeeded === 1 ? '' : 's'}`)
+      }
       setSelectedIds(new Set())
       refetch()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Bulk update failed')
+      toast.error(err instanceof Error ? err.message : 'Bulk action failed')
+    } finally {
+      setBulkRunning(false)
+    }
+  }
+
+  function handleExportProductsCsv() {
+    if (!data?.products) return
+    const csv = productsToCsv(data.products)
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `products-variants-${Date.now()}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success(`Exported ${data.products.length} product${data.products.length === 1 ? '' : 's'}`)
+  }
+
+  function handleCsvTextChange(text: string) {
+    setCsvRaw(text)
+    setCsvParsed(parseProductCsv(text))
+    setCsvPreview(null)
+  }
+
+  async function handleCsvDryRun() {
+    const parsed = csvParsed.length > 0 ? csvParsed : parseProductCsv(csvRaw)
+    if (parsed.length === 0) {
+      toast.error('Paste or upload CSV data with a header row and at least 1 data row')
+      return
+    }
+    setCsvParsed(parsed)
+    setCsvBusy(true)
+    try {
+      const res = await apiFetch('/products/import-csv', {
+        method: 'POST',
+        body: JSON.stringify({ rows: parsed, dry_run: true }),
+      })
+      setCsvPreview(res)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Dry-run validation failed')
+    } finally {
+      setCsvBusy(false)
+    }
+  }
+
+  async function handleCsvCommit() {
+    if (!csvPreview || csvPreview.error_count > 0 || csvParsed.length === 0) return
+    setCsvBusy(true)
+    try {
+      const res = await apiFetch('/products/import-csv', {
+        method: 'POST',
+        body: JSON.stringify({ rows: csvParsed, dry_run: false }),
+      })
+      toast.success(`Imported ${res.imported_products} products (${res.imported_variants} variants)`)
+      setCsvOpen(false)
+      setCsvRaw('')
+      setCsvParsed([])
+      setCsvPreview(null)
+      refetch()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'CSV import failed')
+    } finally {
+      setCsvBusy(false)
     }
   }
 
@@ -596,10 +894,12 @@ export function ProductsPage() {
     setShortDescription(product.short_description ?? '')
     setImages(
       (product.product_images || []).map((img) => ({
+        variant_id: img.variant_id ?? null,
         color: img.color ?? null,
         position: img.position === 'main' ? 'main' : 'side',
         sort_order: img.sort_order,
         url: img.url,
+        alt_text: img.alt_text ?? null,
       }))
     )
     setSku(product.sku ?? '')
@@ -618,6 +918,8 @@ export function ProductsPage() {
     setCountryOfOrigin(product.country_of_origin ?? '')
     setDiscreetPackaging(Boolean(product.discreet_packaging))
     setStatus(product.status)
+    setPublishAt(toDatetimeLocal(product.publish_at))
+    setUnpublishAt(toDatetimeLocal(product.unpublish_at))
     setCategoryId(product.category?.id ?? '')
     setVariants(
       product.product_variants.length > 0
@@ -778,7 +1080,8 @@ export function ProductsPage() {
       const validColors = new Set(colorGroups.map(colorKey))
       const matchedImages = images.filter((img) => validColors.has(colorKey(img.color)))
       const keptImages = matchedImages.length === 0 && images.length > 0 ? images : matchedImages
-      const submittedImages = keptImages.map(({ color, url, position, sort_order, alt_text }) => ({
+      const submittedImages = keptImages.map(({ variant_id, color, url, position, sort_order, alt_text }) => ({
+        variant_id: variant_id ?? null,
         color,
         url,
         position,
@@ -815,6 +1118,8 @@ export function ProductsPage() {
         country_of_origin: countryOfOrigin.trim() || null,
         discreet_packaging: discreetPackaging,
         status,
+        publish_at: publishAt ? new Date(publishAt).toISOString() : null,
+        unpublish_at: unpublishAt ? new Date(unpublishAt).toISOString() : null,
         category_id: categoryId || null,
         tags: selectedTags,
         variants: submittedVariants,
@@ -1062,9 +1367,17 @@ export function ProductsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold">Products</h1>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={handleExportProductsCsv} disabled={!data?.products?.length}>
+            <Download className="mr-1 h-4 w-4" />
+            Export CSV
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setCsvOpen(true)}>
+            <Upload className="mr-1 h-4 w-4" />
+            Import CSV
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setTagsDialogOpen(true)}>
             <TagsIcon className="mr-1 h-4 w-4" />
             Manage tags
@@ -1281,6 +1594,28 @@ export function ProductsPage() {
                           <SelectItem value="archived">Archived</SelectItem>
                         </SelectContent>
                       </Select>
+                    </div>
+                  </div>
+
+                  {/* Scheduled publishing */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="p-publish-at">Scheduled Publish At (optional)</Label>
+                      <Input
+                        id="p-publish-at"
+                        type="datetime-local"
+                        value={publishAt}
+                        onChange={(e) => setPublishAt(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="p-unpublish-at">Scheduled Unpublish At (optional)</Label>
+                      <Input
+                        id="p-unpublish-at"
+                        type="datetime-local"
+                        value={unpublishAt}
+                        onChange={(e) => setUnpublishAt(e.target.value)}
+                      />
                     </div>
                   </div>
 
@@ -1649,22 +1984,74 @@ export function ProductsPage() {
                   {colorGroups.map((color) => (
                     <div key={color ?? '_default'} className="flex flex-col gap-2 rounded-md border p-3">
                       <span className="text-sm font-medium capitalize">{color ? `${color} photos` : 'Product photos'}</span>
-                      <div className="grid grid-cols-4 gap-2">
-                        {[0, 1, 2, 3].map((slot) => (
-                          <div key={slot} className="flex flex-col gap-1">
-                            <ImageUpload
-                              variant="tile"
-                              value={slot === 0 ? getImageSlot(color, 'main', 0) : getImageSlot(color, 'side', slot)}
-                              onChange={(url) =>
-                                slot === 0 ? setImageSlot(color, 'main', 0, url) : setImageSlot(color, 'side', slot, url)
-                              }
-                              folder="saint-roman/products"
-                            />
-                            <span className="text-center text-xs text-muted-foreground">
-                              {slot === 0 ? 'Main' : `Side ${slot}`}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        {[0, 1, 2, 3].map((slot) => {
+                          const pos = slot === 0 ? 'main' : 'side'
+                          const url = getImageSlot(color, pos, slot)
+                          const existingImg = images.find(
+                            (img) =>
+                              (img.color ?? '').toLowerCase() === (color ?? '').toLowerCase() &&
+                              img.position === pos &&
+                              img.sort_order === slot
+                          )
+                          return (
+                            <div key={slot} className="flex flex-col gap-1.5">
+                              <ImageUpload
+                                variant="tile"
+                                value={url}
+                                onChange={(nextUrl) => setImageSlot(color, pos, slot, nextUrl)}
+                                folder="saint-roman/products"
+                              />
+                              <span className="text-center text-xs text-muted-foreground">
+                                {slot === 0 ? 'Main' : `Side ${slot}`}
+                              </span>
+                              {url && (
+                                <>
+                                  <Input
+                                    placeholder="Alt text"
+                                    value={existingImg?.alt_text ?? ''}
+                                    onChange={(e) =>
+                                      setImages((prev) =>
+                                        prev.map((img) =>
+                                          img === existingImg ? { ...img, alt_text: e.target.value } : img
+                                        )
+                                      )
+                                    }
+                                    className="h-7 text-xs"
+                                  />
+                                  {variants.some((v) => v.id) && (
+                                    <Select
+                                      value={existingImg?.variant_id ?? '_none'}
+                                      onValueChange={(val) =>
+                                        setImages((prev) =>
+                                          prev.map((img) =>
+                                            img === existingImg
+                                              ? { ...img, variant_id: val === '_none' ? null : val }
+                                              : img
+                                          )
+                                        )
+                                      }
+                                    >
+                                      <SelectTrigger className="h-7 text-xs">
+                                        <SelectValue placeholder="Link variant" />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem value="_none">All variants</SelectItem>
+                                        {variants
+                                          .filter((v) => v.id)
+                                          .map((v) => (
+                                            <SelectItem key={v.id!} value={v.id!}>
+                                              {v.sku || `${v.size} ${v.color}`}
+                                            </SelectItem>
+                                          ))}
+                                      </SelectContent>
+                                    </Select>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )
+                        })}
                       </div>
                     </div>
                   ))}
@@ -1775,6 +2162,51 @@ export function ProductsPage() {
                   )}
                   </CardContent>
                 </Card>
+
+                {/* Change History Timeline */}
+                {editingId && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+                        <HistoryIcon className="h-4 w-4" />
+                        Change History (Price, Status, SKU &amp; Stock)
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2">
+                      {historyLoading && <p className="text-xs text-muted-foreground">Loading history…</p>}
+                      {!historyLoading && historyEvents.length === 0 && (
+                        <p className="text-xs text-muted-foreground">No changes recorded yet.</p>
+                      )}
+                      {!historyLoading &&
+                        historyEvents.slice(0, 20).map((ev) => (
+                          <div key={ev.id} className="flex flex-col gap-0.5 rounded-md border p-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium capitalize">{ev.summary}</span>
+                              <span className="text-muted-foreground">
+                                {new Date(ev.created_at).toLocaleString('en-IN', {
+                                  dateStyle: 'short',
+                                  timeStyle: 'short',
+                                })}
+                              </span>
+                            </div>
+                            <span className="text-muted-foreground">by {ev.actor_email || 'System'}</span>
+                            {ev.details?.changes && ev.details.changes.length > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1.5">
+                                {ev.details.changes.map((c, idx) => (
+                                  <Badge key={idx} variant="outline" className="text-[11px] font-normal">
+                                    {c.field}: {String(c.from ?? '—')} → {String(c.to ?? '—')}
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
+                            {ev.details?.note && (
+                              <span className="text-muted-foreground">{ev.details.note}</span>
+                            )}
+                          </div>
+                        ))}
+                    </CardContent>
+                  </Card>
+                )}
 
                 <DialogFooter className="gap-2">
                   {editingId && (
@@ -1887,12 +2319,60 @@ export function ProductsPage() {
               {selectedIds.size > 0 && (
                 <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
                   <span className="font-medium">{selectedIds.size} selected</span>
-                  <Button variant="outline" size="sm" onClick={() => bulkSetStatus('active')}>
-                    Set active
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={bulkRunning}
+                    onClick={() => runBulkAction('publish')}
+                  >
+                    Publish
                   </Button>
-                  <Button variant="outline" size="sm" onClick={() => bulkSetStatus('archived')}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={bulkRunning}
+                    onClick={() => runBulkAction('archive')}
+                  >
                     Archive
                   </Button>
+                  <div className="flex items-center gap-1">
+                    <Select value={bulkCategoryId} onValueChange={(v) => setBulkCategoryId(v ?? '')}>
+                      <SelectTrigger className="h-8 w-36 text-xs">
+                        <SelectValue placeholder="Category..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {categoriesData?.categories.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>
+                            {c.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={bulkRunning || !bulkCategoryId}
+                      onClick={() => runBulkAction('category')}
+                    >
+                      Set category
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Input
+                      placeholder="Tag slug..."
+                      value={bulkTag}
+                      onChange={(e) => setBulkTag(e.target.value)}
+                      className="h-8 w-28 text-xs"
+                    />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={bulkRunning || !bulkTag.trim()}
+                      onClick={() => runBulkAction('add_tag')}
+                    >
+                      Add tag
+                    </Button>
+                  </div>
                   <Button variant="outline" size="sm" className="text-destructive" onClick={bulkDelete}>
                     Delete
                   </Button>
@@ -1910,9 +2390,41 @@ export function ProductsPage() {
                     <BarcodeIcon className="mr-1 h-3.5 w-3.5" />
                     Print labels
                   </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => printLabelSheet(data.products.filter((p) => selectedIds.has(p.id)))}
+                  >
+                    Label sheet
+                  </Button>
                   <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setSelectedIds(new Set())}>
                     Clear
                   </Button>
+                </div>
+              )}
+
+              {bulkResults && bulkResults.length > 0 && (
+                <div className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium">Bulk action results</span>
+                    <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => setBulkResults(null)}>
+                      Dismiss
+                    </Button>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {bulkResults.map((r) => (
+                      <div key={r.id} className="flex items-center justify-between gap-2 rounded border px-2 py-1">
+                        <span className="font-medium">{r.name}</span>
+                        {r.ok ? (
+                          <Badge variant="outline" className="border-transparent bg-green-500/10 text-green-600 dark:text-green-400">
+                            {r.message || 'Success'}
+                          </Badge>
+                        ) : (
+                          <span className="text-destructive">{r.error || 'Failed'}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -2177,6 +2689,92 @@ export function ProductsPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setTagsDialogOpen(false)}>
               Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* CSV Import with Dry-Run Preview */}
+      <Dialog open={csvOpen} onOpenChange={setCsvOpen}>
+        <DialogContent className="max-h-[85vh] max-w-4xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Import Products &amp; Variants from CSV</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-muted-foreground">
+              Required headers: <code>product_name, slug, category, status, base_price, variant_sku, size, cup_size, color, variant_price, stock_quantity</code>. Run a dry-run preview before anything is saved.
+            </p>
+            <Input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (!file) return
+                file.text().then(handleCsvTextChange)
+              }}
+            />
+            <Textarea
+              rows={5}
+              placeholder="Or paste CSV lines here..."
+              value={csvRaw}
+              onChange={(e) => handleCsvTextChange(e.target.value)}
+              className="font-mono text-xs"
+            />
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" size="sm" disabled={csvBusy} onClick={handleCsvDryRun}>
+                {csvBusy ? 'Validating…' : `Dry-run preview (${csvParsed.length} rows)`}
+              </Button>
+              {csvPreview && (
+                <span className="text-xs text-muted-foreground">
+                  {csvPreview.valid_count} valid · {csvPreview.error_count} with errors
+                </span>
+              )}
+            </div>
+            {csvPreview && (
+              <div className="max-h-60 overflow-y-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Row</TableHead>
+                      <TableHead>Product</TableHead>
+                      <TableHead>Variant SKU</TableHead>
+                      <TableHead>Category</TableHead>
+                      <TableHead>Validation</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {csvPreview.rows.map((r) => (
+                      <TableRow key={r.row}>
+                        <TableCell className="text-xs">#{r.row}</TableCell>
+                        <TableCell className="text-xs">{r.product_name}</TableCell>
+                        <TableCell className="font-mono text-xs">{r.variant_sku}</TableCell>
+                        <TableCell className="text-xs">{r.category}</TableCell>
+                        <TableCell className="text-xs">
+                          {r.ok ? (
+                            <Badge variant="outline" className="border-transparent bg-green-500/10 text-green-600">
+                              Valid
+                            </Badge>
+                          ) : (
+                            <span className="text-destructive">{r.errors.join('; ')}</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCsvOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={csvBusy || !csvPreview || csvPreview.error_count > 0 || csvPreview.valid_count === 0}
+              onClick={handleCsvCommit}
+            >
+              {csvBusy ? 'Importing…' : 'Confirm & Import'}
             </Button>
           </DialogFooter>
         </DialogContent>

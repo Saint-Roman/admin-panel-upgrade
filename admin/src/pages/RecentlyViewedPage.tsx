@@ -188,6 +188,33 @@ export function RecentlyViewedPage() {
         </Card>
       </div>
 
+      {data && data.items.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm font-medium">Most-Viewed Products</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {Object.values(
+              data.items.reduce<Record<string, { name: string; views: number }>>((acc, item) => {
+                const pid = item.product_id
+                const name = item.product?.name ?? pid
+                if (!acc[pid]) acc[pid] = { name, views: 0 }
+                acc[pid].views += Number(item.view_count || 1)
+                return acc
+              }, {})
+            )
+              .sort((a, b) => b.views - a.views)
+              .slice(0, 5)
+              .map((p) => (
+                <Badge key={p.name} variant="secondary" className="gap-1.5 py-1">
+                  <span>{p.name}</span>
+                  <span className="font-semibold">{p.views} views</span>
+                </Badge>
+              ))}
+          </CardContent>
+        </Card>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-52 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />

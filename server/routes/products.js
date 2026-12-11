@@ -33,7 +33,32 @@ const PRODUCT_ALLOWED_FIELDS = [
   'fit_notes',
   'country_of_origin',
   'discreet_packaging',
+  'publish_at',
+  'unpublish_at',
 ];
+
+async function applyScheduledPublishing() {
+  const nowIso = new Date().toISOString();
+  await Promise.all([
+    supabaseAdmin
+      .from('products')
+      .update({ status: 'active', updated_at: nowIso })
+      .eq('status', 'draft')
+      .not('publish_at', 'is', null)
+      .lte('publish_at', nowIso)
+      .or(`unpublish_at.is.null,unpublish_at.gt.${nowIso}`)
+      .then(() => {})
+      .catch(() => {}),
+    supabaseAdmin
+      .from('products')
+      .update({ status: 'draft', updated_at: nowIso })
+      .eq('status', 'active')
+      .not('unpublish_at', 'is', null)
+      .lte('unpublish_at', nowIso)
+      .then(() => {})
+      .catch(() => {}),
+  ]);
+}
 
 function pickAllowedProductFields(body) {
   const out = {};
@@ -333,6 +358,7 @@ router.get('/duplicates', requireAuth, requirePermission('products.view'), async
 });
 
 router.get('/', requireAuth, requirePermission('products.view'), async (req, res) => {
+  await applyScheduledPublishing();
   const { data, error } = await supabaseAdmin
     .from('products')
     .select(PRODUCT_SELECT)
@@ -340,6 +366,390 @@ router.get('/', requireAuth, requirePermission('products.view'), async (req, res
 
   if (error) return res.status(500).json({ error: error.message });
   res.json({ products: data });
+});
+
+router.post('/bulk-action', requireAuth, requirePermission('products.edit'), async (req, res) => {
+  const { product_ids: productIds, action, category_id: categoryId, tag } = req.body || {};
+  if (!Array.isArray(productIds) || productIds.length === 0) {
+    return res.status(400).json({ error: 'product_ids array is required' });
+  }
+  if (!['publish', 'archive', 'category', 'add_tag'].includes(action)) {
+    return res.status(400).json({ error: 'Invalid bulk action' });
+  }
+
+  if (action === 'category' && categoryId) {
+    const { data: cat, error: catErr } = await supabaseAdmin
+      .from('categories')
+      .select('id')
+      .eq('id', categoryId)
+      .maybeSingle();
+    if (catErr) return res.status(500).json({ error: catErr.message });
+    if (!cat) return res.status(400).json({ error: 'Selected category not found' });
+  }
+
+  const trimmedTag = typeof tag === 'string' ? tag.trim() : '';
+  if (action === 'add_tag' && !trimmedTag) {
+    return res.status(400).json({ error: 'A non-empty tag is required' });
+  }
+
+  const results = [];
+  for (const id of productIds) {
+    const { data: p, error: fetchErr } = await supabaseAdmin
+      .from('products')
+      .select('*, product_variants(*)')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (fetchErr || !p) {
+      results.push({ id, name: String(id), ok: false, error: fetchErr?.message || 'Product not found' });
+      continue;
+    }
+
+    if (action === 'publish') {
+      const invalid = validatePublishReadiness({ ...p, status: 'active' }, p.product_variants || []);
+      if (invalid) {
+        results.push({ id, name: p.name, ok: false, error: invalid.body.error });
+        continue;
+      }
+      const { error: updErr } = await supabaseAdmin
+        .from('products')
+        .update({ status: 'active', archived_at: null, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (updErr) {
+        results.push({ id, name: p.name, ok: false, error: updErr.message });
+        continue;
+      }
+      logAudit({
+        actorEmail: req.user?.email,
+        action: 'bulk_publish',
+        entityType: 'product',
+        entityId: id,
+        details: { changes: [{ field: 'status', from: p.status, to: 'active' }] },
+      });
+      results.push({ id, name: p.name, ok: true, message: 'Published' });
+    } else if (action === 'archive') {
+      const { error: updErr } = await supabaseAdmin
+        .from('products')
+        .update({
+          status: 'archived',
+          archived_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id);
+      if (updErr) {
+        results.push({ id, name: p.name, ok: false, error: updErr.message });
+        continue;
+      }
+      logAudit({
+        actorEmail: req.user?.email,
+        action: 'bulk_archive',
+        entityType: 'product',
+        entityId: id,
+        details: { changes: [{ field: 'status', from: p.status, to: 'archived' }] },
+      });
+      results.push({ id, name: p.name, ok: true, message: 'Archived' });
+    } else if (action === 'category') {
+      const { error: updErr } = await supabaseAdmin
+        .from('products')
+        .update({ category_id: categoryId || null, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (updErr) {
+        results.push({ id, name: p.name, ok: false, error: updErr.message });
+        continue;
+      }
+      logAudit({
+        actorEmail: req.user?.email,
+        action: 'bulk_category',
+        entityType: 'product',
+        entityId: id,
+        details: { changes: [{ field: 'category_id', from: p.category_id, to: categoryId || null }] },
+      });
+      results.push({ id, name: p.name, ok: true, message: 'Category updated' });
+    } else if (action === 'add_tag') {
+      const existingTags = Array.isArray(p.tags) ? p.tags : [];
+      const nextTags = existingTags.includes(trimmedTag) ? existingTags : [...existingTags, trimmedTag];
+      const { error: updErr } = await supabaseAdmin
+        .from('products')
+        .update({ tags: nextTags, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (updErr) {
+        results.push({ id, name: p.name, ok: false, error: updErr.message });
+        continue;
+      }
+      logAudit({
+        actorEmail: req.user?.email,
+        action: 'bulk_add_tag',
+        entityType: 'product',
+        entityId: id,
+        details: { tag: trimmedTag },
+      });
+      results.push({ id, name: p.name, ok: true, message: `Tag "${trimmedTag}" added` });
+    }
+  }
+
+  const succeeded = results.filter((r) => r.ok).length;
+  const failed = results.length - succeeded;
+  res.json({ results, succeeded, failed });
+});
+
+router.post('/import-csv', requireAuth, requirePermission('products.edit'), async (req, res) => {
+  const { rows, dry_run: dryRun = true } = req.body || {};
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return res.status(400).json({ error: 'rows array is required' });
+  }
+
+  const [{ data: categories, error: catErr }, { data: existingProducts, error: pErr }, { data: existingVariants, error: vErr }] =
+    await Promise.all([
+      supabaseAdmin.from('categories').select('id, name'),
+      supabaseAdmin.from('products').select('id, slug, sku'),
+      supabaseAdmin.from('product_variants').select('id, sku'),
+    ]);
+
+  if (catErr || pErr || vErr) {
+    return res.status(500).json({ error: (catErr || pErr || vErr).message });
+  }
+
+  const categoryByName = new Map((categories || []).map((c) => [String(c.name).trim().toLowerCase(), c]));
+  const dbSlugs = new Set((existingProducts || []).map((p) => String(p.slug || '').trim().toLowerCase()).filter(Boolean));
+  const dbSkus = new Set([
+    ...(existingProducts || []).map((p) => String(p.sku || '').trim().toLowerCase()).filter(Boolean),
+    ...(existingVariants || []).map((v) => String(v.sku || '').trim().toLowerCase()).filter(Boolean),
+  ]);
+
+  const seenCsvSkus = new Set();
+  const seenCsvSlugs = new Map();
+  const rowResults = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i] || {};
+    const errors = [];
+    const name = String(r.product_name || r.name || '').trim();
+    const slug = String(r.slug || '').trim().toLowerCase();
+    const catName = String(r.category || '').trim();
+    const cat = catName ? categoryByName.get(catName.toLowerCase()) : null;
+    const status = String(r.status || 'draft').trim().toLowerCase() || 'draft';
+    const basePrice = Number(r.base_price ?? 0);
+    const productSku = String(r.product_sku || '').trim();
+    const variantSku = String(r.variant_sku || r.sku || '').trim();
+    const stockQty = Number(r.stock_quantity ?? 0);
+
+    if (!name) errors.push('Missing product_name');
+    if (!slug) errors.push('Missing slug');
+    if (!catName || !cat) errors.push(`Missing or unknown category "${catName}"`);
+    if (!['draft', 'active', 'archived'].includes(status)) errors.push(`Invalid status "${status}"`);
+    if (Number.isNaN(basePrice) || basePrice < 0) errors.push('Invalid base_price');
+    if (Number.isNaN(stockQty) || stockQty < 0 || !Number.isInteger(stockQty)) {
+      errors.push('stock_quantity must be a non-negative integer');
+    }
+
+    if (slug) {
+      if (dbSlugs.has(slug)) errors.push(`Duplicate slug "${slug}" already exists in DB`);
+      const prevSlugProduct = seenCsvSlugs.get(slug);
+      if (prevSlugProduct && prevSlugProduct !== name) {
+        errors.push(`Slug "${slug}" is shared by multiple product names in CSV`);
+      } else {
+        seenCsvSlugs.set(slug, name);
+      }
+    }
+
+    if (productSku) {
+      const k = productSku.toLowerCase();
+      if (dbSkus.has(k)) errors.push(`Duplicate product SKU "${productSku}"`);
+    }
+
+    if (!variantSku) {
+      errors.push('Missing variant_sku');
+    } else {
+      const vk = variantSku.toLowerCase();
+      if (dbSkus.has(vk) || seenCsvSkus.has(vk)) {
+        errors.push(`Duplicate SKU "${variantSku}"`);
+      } else {
+        seenCsvSkus.add(vk);
+      }
+    }
+
+    if (status === 'active' && (!(basePrice > 0) || !cat || !variantSku)) {
+      errors.push('Active product fails publish validation (price > 0, category, variant SKU)');
+    }
+
+    rowResults.push({
+      row: i + 1,
+      product_name: name || '—',
+      slug: slug || '—',
+      variant_sku: variantSku || '—',
+      category: catName || '—',
+      ok: errors.length === 0,
+      errors,
+    });
+  }
+
+  const errorCount = rowResults.filter((r) => !r.ok).length;
+  const validCount = rowResults.length - errorCount;
+
+  if (dryRun) {
+    return res.json({ dry_run: true, valid_count: validCount, error_count: errorCount, rows: rowResults });
+  }
+
+  if (errorCount > 0) {
+    return res.status(400).json({
+      error: `CSV import aborted: ${errorCount} row${errorCount === 1 ? '' : 's'} have validation errors`,
+      dry_run: false,
+      valid_count: validCount,
+      error_count: errorCount,
+      rows: rowResults,
+    });
+  }
+
+  // Group valid rows by slug to create each product with all its variants
+  const groups = new Map();
+  for (const r of rows) {
+    const slug = String(r.slug || '').trim().toLowerCase();
+    if (!groups.has(slug)) groups.set(slug, []);
+    groups.get(slug).push(r);
+  }
+
+  const createdProducts = [];
+  for (const [slug, groupRows] of groups.entries()) {
+    const first = groupRows[0];
+    const cat = categoryByName.get(String(first.category || '').trim().toLowerCase());
+    const barcode = await generateUniqueBarcode();
+    const productPayload = {
+      name: String(first.product_name || first.name).trim(),
+      slug,
+      sku: first.product_sku ? String(first.product_sku).trim() : null,
+      barcode,
+      category_id: cat.id,
+      status: String(first.status || 'draft').trim().toLowerCase() || 'draft',
+      base_price: Number(first.base_price ?? 0),
+      fabric_composition: first.fabric_composition ? String(first.fabric_composition).trim() : null,
+      care_instructions: first.care_instructions ? String(first.care_instructions).trim() : null,
+      description: first.description ? String(first.description).trim() : null,
+    };
+
+    const { data: created, error: createErr } = await supabaseAdmin
+      .from('products')
+      .insert(productPayload)
+      .select()
+      .single();
+    if (createErr) return res.status(400).json({ error: createErr.message });
+
+    const variantRows = [];
+    const initialStocks = [];
+    for (const vr of groupRows) {
+      const vBarcode = await generateUniqueVariantBarcode();
+      const qty = Math.max(0, Number(vr.stock_quantity ?? 0));
+      initialStocks.push(qty);
+      variantRows.push({
+        product_id: created.id,
+        sku: String(vr.variant_sku || vr.sku).trim(),
+        barcode: vBarcode,
+        size: vr.size ? String(vr.size).trim() : '',
+        cup_size: vr.cup_size ? String(vr.cup_size).trim() : '',
+        color: vr.color ? String(vr.color).trim() : '',
+        price: vr.variant_price !== undefined && vr.variant_price !== '' ? Number(vr.variant_price) : productPayload.base_price,
+        stock_quantity: 0,
+      });
+    }
+
+    const { data: insertedVars, error: vInsErr } = await supabaseAdmin
+      .from('product_variants')
+      .insert(variantRows)
+      .select();
+    if (vInsErr) {
+      await supabaseAdmin.from('products').delete().eq('id', created.id);
+      return res.status(400).json({ error: vInsErr.message });
+    }
+
+    for (let i = 0; i < (insertedVars || []).length; i += 1) {
+      if (initialStocks[i] > 0) {
+        await adjustStock({
+          variantId: insertedVars[i].id,
+          delta: initialStocks[i],
+          reason: 'manual_adjustment',
+          note: 'Imported via CSV',
+          actorId: req.user?.id,
+          actorEmail: req.user?.email,
+        });
+      }
+    }
+
+    logAudit({
+      actorEmail: req.user?.email,
+      action: 'csv_import_product',
+      entityType: 'product',
+      entityId: created.id,
+      details: { slug: created.slug, variants: variantRows.length },
+    });
+    createdProducts.push(created);
+  }
+
+  res.status(201).json({
+    dry_run: false,
+    imported_products: createdProducts.length,
+    imported_variants: rows.length,
+    rows: rowResults,
+  });
+});
+
+router.get('/:id/history', requireAuth, requirePermission('products.view'), async (req, res) => {
+  const [{ data: auditRows, error: auditErr }, { data: variantRows, error: varErr }] = await Promise.all([
+    supabaseAdmin
+      .from('audit_logs')
+      .select('*')
+      .eq('entity_type', 'product')
+      .eq('entity_id', req.params.id)
+      .order('created_at', { ascending: false })
+      .limit(100),
+    supabaseAdmin.from('product_variants').select('id, sku, size, color').eq('product_id', req.params.id),
+  ]);
+
+  if (auditErr) return res.status(500).json({ error: auditErr.message });
+  if (varErr) return res.status(500).json({ error: varErr.message });
+
+  const variantById = new Map((variantRows || []).map((v) => [v.id, v]));
+  const variantIds = Array.from(variantById.keys());
+  let stockEvents = [];
+
+  if (variantIds.length > 0) {
+    const [{ data: adjRows }, { data: usersData }] = await Promise.all([
+      supabaseAdmin
+        .from('inventory_adjustments')
+        .select('*')
+        .in('variant_id', variantIds)
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabaseAdmin.auth.admin.listUsers().catch(() => ({ data: { users: [] } })),
+    ]);
+    const emailById = new Map((usersData?.users || []).map((u) => [u.id, u.email]));
+    stockEvents = (adjRows || []).map((a) => {
+      const v = variantById.get(a.variant_id);
+      return {
+        id: `stock-${a.id}`,
+        source: 'inventory_ledger',
+        action: 'stock_change',
+        actor_email: a.created_by ? emailById.get(a.created_by) || null : null,
+        created_at: a.created_at,
+        summary: `Stock ${a.change_quantity > 0 ? '+' : ''}${a.change_quantity} on ${v?.sku || 'variant'} (${a.reason})`,
+        details: { change_quantity: a.change_quantity, reason: a.reason, note: a.note, sku: v?.sku },
+      };
+    });
+  }
+
+  const auditEvents = (auditRows || []).map((a) => ({
+    id: `audit-${a.id}`,
+    source: 'audit_logs',
+    action: a.action,
+    actor_email: a.actor_email || null,
+    created_at: a.created_at,
+    summary: a.action.replace(/_/g, ' '),
+    details: a.details || {},
+  }));
+
+  const events = [...auditEvents, ...stockEvents].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+
+  res.json({ events });
 });
 
 router.post('/check-sku', requireAuth, requirePermission('products.view'), async (req, res) => {
@@ -685,6 +1095,41 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
       if (insertImageError) return res.status(400).json({ error: insertImageError.message });
     }
   }
+
+  const fieldChanges = [];
+  if (Number(before.base_price) !== Number(updated.base_price)) {
+    fieldChanges.push({ field: 'price', from: before.base_price, to: updated.base_price });
+  }
+  if (before.status !== updated.status) {
+    fieldChanges.push({ field: 'status', from: before.status, to: updated.status });
+  }
+  if ((before.sku || null) !== (updated.sku || null)) {
+    fieldChanges.push({ field: 'sku', from: before.sku || null, to: updated.sku || null });
+  }
+  if (Array.isArray(normalizedVariants)) {
+    const beforeVarsById = new Map((before.product_variants || []).map((v) => [v.id, v]));
+    for (const v of normalizedVariants) {
+      const prev = v.id ? beforeVarsById.get(v.id) : null;
+      if (!prev) {
+        fieldChanges.push({ field: 'variant_added', from: null, to: v.sku || 'variant' });
+      } else {
+        if ((prev.sku || null) !== (v.sku || null)) {
+          fieldChanges.push({ field: 'variant_sku', from: prev.sku, to: v.sku });
+        }
+        if (Number(prev.price) !== Number(v.price)) {
+          fieldChanges.push({ field: 'variant_price', from: prev.price, to: v.price, sku: v.sku });
+        }
+      }
+    }
+  }
+
+  logAudit({
+    actorEmail: req.user?.email,
+    action: 'update_product',
+    entityType: 'product',
+    entityId: req.params.id,
+    details: { name: updated.name, changes: fieldChanges },
+  });
 
   res.json({ product: updated });
 });

@@ -6,7 +6,7 @@ import { requirePermission } from '../lib/inventoryLedger.js';
 
 const router = Router();
 
-const VALID_MODERATION_STATUSES = ['pending', 'approved', 'rejected'];
+const VALID_MODERATION_STATUSES = ['pending', 'approved', 'rejected', 'reported'];
 
 // List reviews with optional ?product_id=, ?status=, ?rating=, ?verified=, ?search=
 router.get('/', requireAuth, requirePermission('products.view'), async (req, res) => {
@@ -28,9 +28,27 @@ router.get('/', requireAuth, requirePermission('products.view'), async (req, res
     verified_purchase: Boolean(r.verified_purchase),
   }));
 
-  const counts = { all: normalized.length, pending: 0, approved: 0, rejected: 0 };
+  const counts = { all: normalized.length, pending: 0, approved: 0, rejected: 0, reported: 0 };
+  const fitMap = new Map();
   for (const r of normalized) {
     if (counts[r.moderation_status] !== undefined) counts[r.moderation_status] += 1;
+    if (r.product_id && r.fit_feedback) {
+      if (!fitMap.has(r.product_id)) {
+        fitMap.set(r.product_id, {
+          product_id: r.product_id,
+          product_name: r.product?.name || '—',
+          runs_small: 0,
+          true_to_size: 0,
+          runs_large: 0,
+          total: 0,
+        });
+      }
+      const entry = fitMap.get(r.product_id);
+      if (entry[r.fit_feedback] !== undefined) {
+        entry[r.fit_feedback] += 1;
+        entry.total += 1;
+      }
+    }
   }
 
   let filtered = normalized;
@@ -54,11 +72,12 @@ router.get('/', requireAuth, requirePermission('products.view'), async (req, res
     );
   }
 
-  res.json({ reviews: filtered, counts });
+  res.json({ reviews: filtered, counts, fit_trends: Array.from(fitMap.values()) });
 });
 
 router.post('/', requireAuth, requirePermission('products.edit'), async (req, res) => {
-  const { product_id, author_name, rating, title, body, is_published, moderation_status } = req.body;
+  const { product_id, author_name, rating, title, body, is_published, moderation_status, rejection_reason, fit_feedback } =
+    req.body;
   const numRating = Number(rating);
 
   if (!product_id || !author_name?.trim() || !Number.isInteger(numRating) || numRating < 1 || numRating > 5) {
@@ -82,6 +101,8 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
       body: body ? String(body).trim() : null,
       is_published: modStatus === 'approved',
       moderation_status: modStatus,
+      rejection_reason: rejection_reason ? String(rejection_reason).trim() : null,
+      fit_feedback: fit_feedback || null,
       moderated_by: req.user.email,
       moderated_at: new Date().toISOString(),
     })
@@ -93,7 +114,7 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
 });
 
 router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
-  const { author_name, rating, title, body, is_published, moderation_status } = req.body;
+  const { author_name, rating, title, body, is_published, moderation_status, rejection_reason, fit_feedback } = req.body;
   const patch = {};
 
   if (author_name !== undefined) {
@@ -109,10 +130,12 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
   }
   if (title !== undefined) patch.title = title ? String(title).trim() : null;
   if (body !== undefined) patch.body = body ? String(body).trim() : null;
+  if (rejection_reason !== undefined) patch.rejection_reason = rejection_reason ? String(rejection_reason).trim() : null;
+  if (fit_feedback !== undefined) patch.fit_feedback = fit_feedback || null;
 
   if (moderation_status !== undefined) {
     if (!VALID_MODERATION_STATUSES.includes(moderation_status)) {
-      return res.status(400).json({ error: 'moderation_status must be pending, approved, or rejected' });
+      return res.status(400).json({ error: 'moderation_status must be pending, approved, rejected, or reported' });
     }
     patch.moderation_status = moderation_status;
     patch.is_published = moderation_status === 'approved';

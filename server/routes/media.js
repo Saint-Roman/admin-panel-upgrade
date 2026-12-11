@@ -85,6 +85,18 @@ router.get('/:id/references', requireAuth, requirePermission('products.view'), a
   res.json({ asset, references });
 });
 
+router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
+  const altText = req.body?.alt_text != null ? String(req.body.alt_text).trim() : null;
+  const { data, error } = await supabaseAdmin
+    .from('media_assets')
+    .update({ alt_text: altText || null })
+    .eq('id', req.params.id)
+    .select()
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ asset: data });
+});
+
 // Remove an asset from the library AND from Cloudinary storage, blocking if actively referenced unless ?force=true
 router.delete('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
   const { data: asset, error: fetchErr } = await supabaseAdmin

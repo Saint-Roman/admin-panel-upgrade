@@ -800,4 +800,45 @@ router.get('/orders/:orderNumber', async (req, res) => {
   res.json({ order: data });
 });
 
+router.post('/back-in-stock', async (req, res) => {
+  const { variant_id: variantId, email } = req.body || {};
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+
+  if (!variantId || !cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Valid variant_id and email are required' });
+  }
+
+  const { data: variant, error: vErr } = await supabaseAdmin
+    .from('product_variants')
+    .select('id, product_id, size, cup_size, color')
+    .eq('id', variantId)
+    .maybeSingle();
+
+  if (vErr) return res.status(500).json({ error: vErr.message });
+  if (!variant) return res.status(404).json({ error: 'Variant not found' });
+
+  const sizeLabel = variant.cup_size ? `${variant.size || ''}${variant.cup_size}` : variant.size || null;
+  const { data: inserted, error: insErr } = await supabaseAdmin
+    .from('back_in_stock_alerts')
+    .insert({
+      variant_id: variant.id,
+      product_id: variant.product_id,
+      email: cleanEmail,
+      size: sizeLabel,
+      color: variant.color || null,
+      status: 'pending',
+    })
+    .select()
+    .single();
+
+  if (insErr) {
+    if (insErr.code === '23505') {
+      return res.json({ subscribed: true, already_subscribed: true });
+    }
+    return res.status(400).json({ error: insErr.message });
+  }
+
+  res.status(201).json({ subscribed: true, alert: inserted });
+});
+
 export default router;

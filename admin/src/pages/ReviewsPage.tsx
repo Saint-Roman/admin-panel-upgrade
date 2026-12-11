@@ -18,7 +18,7 @@ import { apiFetch } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 
-type ModerationStatus = 'pending' | 'approved' | 'rejected'
+type ModerationStatus = 'pending' | 'approved' | 'rejected' | 'reported'
 
 interface ReviewItem {
   id: string
@@ -29,10 +29,21 @@ interface ReviewItem {
   body: string | null
   is_published: boolean
   moderation_status: ModerationStatus
+  rejection_reason?: string | null
+  fit_feedback?: 'runs_small' | 'true_to_size' | 'runs_large' | null
   verified_purchase: boolean
   moderated_by: string | null
   created_at: string
   product: { id: string; name: string; slug: string; image_url: string | null } | null
+}
+
+interface FitTrend {
+  product_id: string
+  product_name: string
+  runs_small: number
+  true_to_size: number
+  runs_large: number
+  total: number
 }
 
 interface ProductOption {
@@ -45,12 +56,14 @@ const STATUS_TABS: { value: '' | ModerationStatus; label: string }[] = [
   { value: 'pending', label: 'Pending' },
   { value: 'approved', label: 'Approved' },
   { value: 'rejected', label: 'Rejected' },
+  { value: 'reported', label: 'Reported' },
 ]
 
 const STATUS_STYLE: Record<ModerationStatus, string> = {
   pending: 'border-transparent bg-amber-500/15 text-amber-600 dark:text-amber-400',
   approved: 'border-transparent bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
   rejected: 'border-transparent bg-red-500/15 text-red-600 dark:text-red-400',
+  reported: 'border-transparent bg-orange-500/15 text-orange-600 dark:text-orange-400',
 }
 
 export function ReviewsPage() {
@@ -81,11 +94,13 @@ export function ReviewsPage() {
   const { data, loading, error, refetch } = useApiResource<{
     reviews: ReviewItem[]
     counts: Record<string, number>
+    fit_trends?: FitTrend[]
   }>(queryPath)
   const { data: productsData } = useApiResource<{ products: ProductOption[] }>('/products')
 
   const reviews = data?.reviews ?? []
-  const counts = data?.counts ?? { all: 0, pending: 0, approved: 0, rejected: 0 }
+  const counts = data?.counts ?? { all: 0, pending: 0, approved: 0, rejected: 0, reported: 0 }
+  const fitTrends = data?.fit_trends ?? []
 
   function toggleSelected(id: string) {
     setSelectedIds((prev) => {
@@ -103,10 +118,16 @@ export function ReviewsPage() {
   }
 
   async function moderateSingle(id: string, moderation_status: ModerationStatus) {
+    let rejection_reason: string | undefined
+    if (moderation_status === 'rejected' || moderation_status === 'reported') {
+      const entered = window.prompt(`Optional reason for marking review ${moderation_status}:`, '')
+      if (entered === null) return
+      if (entered.trim()) rejection_reason = entered.trim()
+    }
     try {
       await apiFetch(`/reviews/${id}`, {
         method: 'PUT',
-        body: JSON.stringify({ moderation_status }),
+        body: JSON.stringify({ moderation_status, rejection_reason }),
       })
       toast.success(`Review ${moderation_status}`)
       refetch()
@@ -187,6 +208,22 @@ export function ReviewsPage() {
           </CardContent>
         </Card>
       </div>
+
+      {fitTrends.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm font-medium">Fit &amp; Size Feedback Trends</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {fitTrends.map((ft) => (
+              <Badge key={ft.product_id} variant="secondary" className="gap-1.5 py-1 text-xs font-normal">
+                <span className="font-medium">{ft.product_name}:</span>
+                <span>Small {ft.runs_small}</span> · <span>True {ft.true_to_size}</span> · <span>Large {ft.runs_large}</span>
+              </Badge>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
@@ -368,6 +405,16 @@ export function ReviewsPage() {
                         onClick={() => moderateSingle(rev.id, 'rejected')}
                       >
                         <X className="h-4 w-4 text-amber-600" />
+                      </Button>
+                    )}
+                    {rev.moderation_status !== 'reported' && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="Flag as Reported"
+                        onClick={() => moderateSingle(rev.id, 'reported')}
+                      >
+                        Report
                       </Button>
                     )}
                     <Button size="sm" variant="ghost" title="Delete" onClick={() => handleDelete(rev.id)}>

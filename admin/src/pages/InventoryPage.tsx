@@ -51,6 +51,7 @@ import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 
 type StockStatus = 'in_stock' | 'low_stock' | 'out_of_stock'
+type StockFilter = StockStatus | 'reorder_now' | ''
 
 interface Product {
   id: string
@@ -107,11 +108,12 @@ interface Adjustment {
   created_at: string
 }
 
-const STATUS_TABS: { value: StockStatus | ''; label: string }[] = [
+const STATUS_TABS: { value: StockFilter; label: string }[] = [
   { value: '', label: 'All' },
   { value: 'in_stock', label: 'In Stock' },
   { value: 'low_stock', label: 'Low Stock' },
   { value: 'out_of_stock', label: 'Out of Stock' },
+  { value: 'reorder_now', label: 'Reorder Now' },
 ]
 
 const STATUS_META: Record<StockStatus, { label: string; className: string }> = {
@@ -223,6 +225,44 @@ function StatCard({ label, value, accent }: { label: string; value: number; acce
   )
 }
 
+function HealthFilterCard({
+  label,
+  value,
+  description,
+  active,
+  accent,
+  onClick,
+}: {
+  label: string
+  value: number
+  description: string
+  active: boolean
+  accent?: string
+  onClick: () => void
+}) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={active} className="text-left focus:outline-none">
+      <Card
+        className={cn(
+          'h-full cursor-pointer transition-all hover:ring-foreground/25',
+          active && 'ring-2 ring-primary'
+        )}
+      >
+        <CardHeader>
+          <CardTitle className="flex items-center justify-between text-sm font-medium text-muted-foreground">
+            <span>{label}</span>
+            {active && <Badge variant="secondary">Filtered</Badge>}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-1">
+          <span className={cn('text-2xl font-semibold', accent)}>{value}</span>
+          <span className="text-xs text-muted-foreground">{description}</span>
+        </CardContent>
+      </Card>
+    </button>
+  )
+}
+
 function ProductThumb({ product }: { product: Product | null }) {
   if (product?.image_url) {
     return <img src={product.image_url} alt="" className="size-9 shrink-0 rounded-md border object-cover" />
@@ -264,7 +304,7 @@ function EmptyState({ label, columns }: { label: string; columns: number }) {
 }
 
 export function InventoryPage() {
-  const [activeStatus, setActiveStatus] = useState<StockStatus | ''>('')
+  const [activeStatus, setActiveStatus] = useState<StockFilter>('')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [searchInput, setSearchInput] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -287,6 +327,12 @@ export function InventoryPage() {
 
   const { data, loading, error, refetch } = useApiResource<InventoryResponse>(queryPath)
   const { data: categoriesData } = useApiResource<{ categories: Category[] }>('/categories')
+
+  // Quick stock edit state (inline per row)
+  const [quickEditId, setQuickEditId] = useState<string | null>(null)
+  const [quickNewStock, setQuickNewStock] = useState('')
+  const [quickReason, setQuickReason] = useState('')
+  const [quickSaving, setQuickSaving] = useState(false)
 
   // Adjust dialog
   const [target, setTarget] = useState<Variant | null>(null)
@@ -330,6 +376,56 @@ export function InventoryPage() {
     setChangeQuantity('')
     setReason('manual_adjustment')
     setNote('')
+  }
+
+  function openQuickEdit(variant: Variant) {
+    setQuickEditId(variant.id)
+    setQuickNewStock(String(variant.stock_quantity))
+    setQuickReason('')
+  }
+
+  function closeQuickEdit() {
+    setQuickEditId(null)
+    setQuickNewStock('')
+    setQuickReason('')
+  }
+
+  async function handleQuickSave(variant: Variant) {
+    const trimmed = quickNewStock.trim()
+    const nextVal = Number(trimmed)
+    if (trimmed === '' || !Number.isFinite(nextVal) || !Number.isInteger(nextVal) || nextVal < 0) {
+      toast.error('Enter a valid non-negative whole number for stock')
+      return
+    }
+    const delta = nextVal - variant.stock_quantity
+    if (delta === 0) {
+      toast.error('Enter a stock value different from the current stock')
+      return
+    }
+    if (!quickReason) {
+      toast.error('Please select a reason for this stock change')
+      return
+    }
+
+    setQuickSaving(true)
+    try {
+      await apiFetch('/inventory/adjust', {
+        method: 'POST',
+        body: JSON.stringify({
+          variant_id: variant.id,
+          change_quantity: delta,
+          reason: quickReason,
+          note: `Quick stock edit (${variant.stock_quantity} → ${nextVal})`,
+        }),
+      })
+      toast.success(`Stock updated (${variant.stock_quantity} → ${nextVal})`)
+      closeQuickEdit()
+      refetch()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update stock')
+    } finally {
+      setQuickSaving(false)
+    }
   }
 
   async function handleAdjust(e: FormEvent) {
@@ -412,6 +508,33 @@ export function InventoryPage() {
           <Download />
           Export CSV
         </Button>
+      </div>
+
+      {/* Stock health filter cards (ATS = on hand - reserved - damaged - quarantined) */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <HealthFilterCard
+          label="Out of stock"
+          value={counts?.out_of_stock ?? 0}
+          description="Available stock ≤ 0 · click to filter"
+          active={activeStatus === 'out_of_stock'}
+          accent="text-red-600 dark:text-red-400"
+          onClick={() => setActiveStatus((prev) => (prev === 'out_of_stock' ? '' : 'out_of_stock'))}
+        />
+        <HealthFilterCard
+          label="Low stock"
+          value={counts?.low_stock ?? 0}
+          description="Available stock at or below alert threshold"
+          active={activeStatus === 'low_stock'}
+          accent="text-amber-600 dark:text-amber-400"
+          onClick={() => setActiveStatus((prev) => (prev === 'low_stock' ? '' : 'low_stock'))}
+        />
+        <HealthFilterCard
+          label="Reorder now"
+          value={counts?.reorder_now ?? 0}
+          description="Available + inbound below reorder point"
+          active={activeStatus === 'reorder_now'}
+          onClick={() => setActiveStatus((prev) => (prev === 'reorder_now' ? '' : 'reorder_now'))}
+        />
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
@@ -533,7 +656,85 @@ export function InventoryPage() {
                   </TableCell>
                   <TableCell className="text-muted-foreground">{formatVariantLabel(variant)}</TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">{variant.sku ?? '—'}</TableCell>
-                  <TableCell>{variant.stock_quantity}</TableCell>
+                  <TableCell>
+                    {quickEditId === variant.id ? (
+                      <div className="flex min-w-52 flex-col gap-1.5 rounded-md border bg-muted/30 p-2">
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            type="number"
+                            min={0}
+                            autoFocus
+                            value={quickNewStock}
+                            onChange={(e) => setQuickNewStock(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                handleQuickSave(variant)
+                              } else if (e.key === 'Escape') {
+                                closeQuickEdit()
+                              }
+                            }}
+                            className="h-7 w-20 text-xs"
+                            aria-label="New on-hand stock"
+                          />
+                          {quickNewStock !== '' && Number.isFinite(Number(quickNewStock)) && (
+                            <span className="text-[11px] text-muted-foreground">
+                              {(() => {
+                                const delta = Number(quickNewStock) - variant.stock_quantity
+                                const nextAvail = Math.max(0, variant.available + delta)
+                                return `${delta >= 0 ? `+${delta}` : delta} · ATS ${nextAvail}`
+                              })()}
+                            </span>
+                          )}
+                        </div>
+                        <Select value={quickReason} onValueChange={(v) => setQuickReason(v ?? '')}>
+                          <SelectTrigger className="h-7 w-full text-xs">
+                            <SelectValue placeholder="Reason (required) *">
+                              {(val: string) => (val ? reasonLabel(val) : 'Reason (required) *')}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            {REASONS.map((r) => (
+                              <SelectItem key={r.value} value={r.value}>
+                                {r.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            disabled={quickSaving}
+                            onClick={() => handleQuickSave(variant)}
+                          >
+                            {quickSaving ? 'Saving…' : 'Save'}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs"
+                            disabled={quickSaving}
+                            onClick={closeQuickEdit}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openQuickEdit(variant)}
+                        title="Click to quick-edit stock"
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium underline decoration-muted-foreground/40 decoration-dashed underline-offset-4 transition-colors hover:bg-muted"
+                      >
+                        {variant.stock_quantity}
+                        <PencilLine className="size-3 text-muted-foreground" />
+                      </button>
+                    )}
+                  </TableCell>
                   <TableCell>{variant.reserved_quantity}</TableCell>
                   <TableCell>
                     <div className="flex flex-col gap-0.5">

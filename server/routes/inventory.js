@@ -76,10 +76,17 @@ router.get('/', requireAuth, requirePermission('inventory.view'), async (req, re
 
   let variants = (data || []).map((v) => decorate(v, demand30dByVariant));
 
-  const counts = { all: variants.length, in_stock: 0, low_stock: 0, out_of_stock: 0 };
-  for (const v of variants) counts[v.status] += 1;
+  const counts = { all: variants.length, in_stock: 0, low_stock: 0, out_of_stock: 0, reorder_now: 0 };
+  for (const v of variants) {
+    counts[v.status] += 1;
+    if (v.suggested_reorder_qty > 0) counts.reorder_now += 1;
+  }
 
-  if (stock_status) variants = variants.filter((v) => v.status === stock_status);
+  if (stock_status === 'reorder_now') {
+    variants = variants.filter((v) => v.suggested_reorder_qty > 0);
+  } else if (stock_status) {
+    variants = variants.filter((v) => v.status === stock_status);
+  }
 
   res.json({ variants, counts });
 });

@@ -125,6 +125,7 @@ export function FinancePage() {
 
   const { data, loading, error, refetch } = useApiResource<Summary>(queryPath)
   const refundsRes = useApiResource<{ refunds: RefundRow[]; approval_threshold: number }>('/payments/refunds')
+  const paymentConfig = useApiResource<{ configured: boolean; key_id: string | null }>('/payments/config')
 
   // Add settlement modal
   const [settlementOpen, setSettlementOpen] = useState(false)
@@ -254,7 +255,18 @@ export function FinancePage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Finance &amp; Unit Economics</h1>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-semibold">Finance &amp; Unit Economics</h1>
+            {paymentConfig.data && (
+              <Badge variant={paymentConfig.data.configured ? 'default' : 'secondary'}>
+                {paymentConfig.data.configured
+                  ? paymentConfig.data.key_id?.startsWith('rzp_live_')
+                    ? 'Razorpay Live Connected'
+                    : 'Razorpay Test Connected'
+                  : 'Razorpay Unconfigured'}
+              </Badge>
+            )}
+          </div>
           <p className="text-sm text-muted-foreground">
             Revenue bridge (zero double-deduction), operational contribution margin, settlements, COD remittances, and GST register.
           </p>

@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Select,
@@ -38,6 +39,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApiResource } from '@/hooks/useSupabase'
 import { apiFetch } from '@/lib/api'
+import { formatCurrency } from '@/lib/currency'
 import { toast } from 'sonner'
 import { ImageUpload } from '@/components/shared/ImageUpload'
 import { BarcodeSvg } from '@/components/shared/BarcodeSvg'
@@ -154,6 +156,17 @@ const emptyVariant: Variant = {
   price: 0,
   compare_at_price: null,
   stock_quantity: 0,
+}
+
+function StatCard({ label, value }: { label: string; value: string }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-sm font-medium text-muted-foreground">{label}</CardTitle>
+      </CardHeader>
+      <CardContent className="text-2xl font-semibold">{value}</CardContent>
+    </Card>
+  )
 }
 
 export function ProductsPage() {
@@ -802,31 +815,37 @@ export function ProductsPage() {
     archived: 'outline',
   }
 
+  const totalProductsCount = data?.products.length ?? 0
+  const activeProductsCount = data?.products.filter((p) => p.status === 'active').length ?? 0
+  const lowStockCount = data?.products.filter((p) => stockLevel(p) === 'low').length ?? 0
+  const outOfStockCount = data?.products.filter((p) => stockLevel(p) === 'out').length ?? 0
+
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Products</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={() => setTagsDialogOpen(true)}>
-            <TagsIcon className="mr-1.5 h-4 w-4" />
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setTagsDialogOpen(true)}>
+            <TagsIcon className="mr-1 h-4 w-4" />
             Manage tags
           </Button>
-          <Button variant="outline" onClick={openDuplicateAudit}>
-            <CopyCheck className="mr-1.5 h-4 w-4" />
+          <Button variant="outline" size="sm" onClick={openDuplicateAudit}>
+            <CopyCheck className="mr-1 h-4 w-4" />
             Duplicate audit
           </Button>
           <Dialog open={open} onOpenChange={handleOpenChange}>
-            <DialogTrigger render={<Button>New product</Button>} />
+            <DialogTrigger render={<Button size="sm">New product</Button>} />
             <DialogContent className="max-h-[90vh] max-w-[95vw] overflow-y-auto sm:max-w-7xl">
               <DialogHeader>
                 <DialogTitle>{editingId ? 'Edit product' : 'New product'}</DialogTitle>
               </DialogHeader>
-              <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+              <form onSubmit={handleSubmit} className="flex flex-col gap-4">
                 {/* Basic Information */}
-                <div className="flex flex-col gap-4 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">
-                    Basic Information
-                  </h3>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm font-medium text-muted-foreground">Basic Information</CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="flex flex-col gap-2">
                       <Label htmlFor="p-name">Name</Label>
@@ -924,11 +943,15 @@ export function ProductsPage() {
                       )}
                     </div>
                   </div>
-                </div>
+                  </CardContent>
+                </Card>
 
                 {/* Organization */}
-                <div className="flex flex-col gap-4 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">Organization</h3>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm font-medium text-muted-foreground">Organization</CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-4">
                   <div className="grid grid-cols-2 gap-4">
                     <div className="flex flex-col gap-2">
                       <Label>Category</Label>
@@ -1037,13 +1060,17 @@ export function ProductsPage() {
                       </Button>
                     </div>
                   </div>
-                </div>
+                  </CardContent>
+                </Card>
 
                 {/* Luxury Fashion / Lingerie Details & SEO */}
-                <div className="flex flex-col gap-4 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">
-                    Fashion Specifications, Packaging &amp; SEO
-                  </h3>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm font-medium text-muted-foreground">
+                      Fashion Specifications, Packaging &amp; SEO
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="flex flex-col gap-2">
                       <Label htmlFor="p-fabric">Fabric &amp; Composition</Label>
@@ -1101,13 +1128,17 @@ export function ProductsPage() {
                       <Input id="p-seo-desc" value={seoDescription} onChange={(e) => setSeoDescription(e.target.value)} />
                     </div>
                   </div>
-                </div>
+                  </CardContent>
+                </Card>
 
                 {/* Content & Descriptions */}
-                <div className="flex flex-col gap-4 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">
-                    Content &amp; Descriptions
-                  </h3>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm font-medium text-muted-foreground">
+                      Content &amp; Descriptions
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-4">
                   <div className="flex flex-col gap-2">
                     <Label htmlFor="p-short-description">Short Description</Label>
                     <Textarea
@@ -1158,23 +1189,27 @@ export function ProductsPage() {
                       </div>
                     ))}
                   </div>
-                </div>
+                  </CardContent>
+                </Card>
 
                 {/* Variant Matrix */}
-                <div className="flex flex-col gap-2 rounded-lg border p-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">
-                      Variant Matrix (UUID &amp; Ledger Preserved)
-                    </h3>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setVariants((prev) => [...prev, { ...emptyVariant }])}
-                    >
-                      Add variant
-                    </Button>
-                  </div>
+                <Card>
+                  <CardHeader>
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="text-sm font-medium text-muted-foreground">
+                        Variant Matrix (UUID &amp; Ledger Preserved)
+                      </CardTitle>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setVariants((prev) => [...prev, { ...emptyVariant }])}
+                      >
+                        Add variant
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-3">
                   <p className="text-xs text-muted-foreground">
                     Each size/cup/color combination is a distinct sellable SKU. Stock edits here automatically write
                     atomic ledger entries instead of overwriting balances silently.
@@ -1194,94 +1229,102 @@ export function ProductsPage() {
                     </Button>
                   </div>
 
-                  {variants.length > 0 && (
-                    <div className="grid grid-cols-12 gap-2 px-1">
-                      <Label className="col-span-2 text-xs text-muted-foreground">SKU *</Label>
-                      <Label className="col-span-2 text-xs text-muted-foreground">Barcode</Label>
-                      <Label className="col-span-1 text-xs text-muted-foreground">Size</Label>
-                      <Label className="col-span-1 text-xs text-muted-foreground">Cup</Label>
-                      <Label className="col-span-2 text-xs text-muted-foreground">Color</Label>
-                      <Label className="col-span-1 text-xs text-muted-foreground">MRP</Label>
-                      <Label className="col-span-1 text-xs text-muted-foreground">Price</Label>
-                      <Label className="col-span-1 text-xs text-muted-foreground">Stock</Label>
-                      <span className="col-span-1" />
+                  <div className="overflow-x-auto">
+                    <div className="flex min-w-[820px] flex-col gap-2">
+                      {variants.length > 0 && (
+                        <div className="grid grid-cols-12 gap-2 px-1">
+                          <Label className="col-span-2 text-xs text-muted-foreground">SKU *</Label>
+                          <Label className="col-span-2 text-xs text-muted-foreground">Barcode</Label>
+                          <Label className="col-span-1 text-xs text-muted-foreground">Size</Label>
+                          <Label className="col-span-1 text-xs text-muted-foreground">Cup</Label>
+                          <Label className="col-span-2 text-xs text-muted-foreground">Color</Label>
+                          <Label className="col-span-1 text-xs text-muted-foreground">MRP</Label>
+                          <Label className="col-span-1 text-xs text-muted-foreground">Price</Label>
+                          <Label className="col-span-1 text-xs text-muted-foreground">Stock</Label>
+                          <span className="col-span-1" />
+                        </div>
+                      )}
+                      {variants.map((variant, index) => (
+                        <div key={variant.id ?? `new-${index}`} className="grid grid-cols-12 items-center gap-2">
+                          <Input
+                            className="col-span-2 font-mono text-xs"
+                            placeholder="SKU"
+                            value={variant.sku}
+                            onChange={(e) => updateVariant(index, { sku: e.target.value })}
+                          />
+                          <Input
+                            className="col-span-2 font-mono text-xs"
+                            placeholder="Auto if blank"
+                            value={variant.barcode}
+                            onChange={(e) => updateVariant(index, { barcode: e.target.value })}
+                          />
+                          <Input
+                            className="col-span-1"
+                            placeholder="Size"
+                            value={variant.size}
+                            onChange={(e) => updateVariant(index, { size: e.target.value })}
+                          />
+                          <Input
+                            className="col-span-1"
+                            placeholder="Cup"
+                            value={variant.cup_size}
+                            onChange={(e) => updateVariant(index, { cup_size: e.target.value })}
+                          />
+                          <Input
+                            className="col-span-2"
+                            placeholder="Color"
+                            value={variant.color}
+                            onChange={(e) => updateVariant(index, { color: e.target.value })}
+                          />
+                          <Input
+                            className="col-span-1"
+                            type="number"
+                            placeholder="MRP"
+                            value={variant.compare_at_price ?? ''}
+                            onChange={(e) =>
+                              updateVariant(index, {
+                                compare_at_price: e.target.value === '' ? null : Number(e.target.value),
+                              })
+                            }
+                          />
+                          <Input
+                            className="col-span-1"
+                            type="number"
+                            placeholder="Price"
+                            value={variant.price || ''}
+                            onChange={(e) => updateVariant(index, { price: Number(e.target.value) })}
+                          />
+                          <Input
+                            className="col-span-1"
+                            type="number"
+                            placeholder="Stock"
+                            value={variant.stock_quantity || ''}
+                            onChange={(e) => updateVariant(index, { stock_quantity: Number(e.target.value) })}
+                          />
+                          <div className="col-span-1 flex justify-end">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="Delete variant"
+                              onClick={() => removeVariant(index)}
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )}
-                  {variants.map((variant, index) => (
-                    <div key={variant.id ?? `new-${index}`} className="grid grid-cols-12 items-center gap-2">
-                      <Input
-                        className="col-span-2 font-mono text-xs"
-                        placeholder="SKU"
-                        value={variant.sku}
-                        onChange={(e) => updateVariant(index, { sku: e.target.value })}
-                      />
-                      <Input
-                        className="col-span-2 font-mono text-xs"
-                        placeholder="Auto if blank"
-                        value={variant.barcode}
-                        onChange={(e) => updateVariant(index, { barcode: e.target.value })}
-                      />
-                      <Input
-                        className="col-span-1"
-                        placeholder="Size"
-                        value={variant.size}
-                        onChange={(e) => updateVariant(index, { size: e.target.value })}
-                      />
-                      <Input
-                        className="col-span-1"
-                        placeholder="Cup"
-                        value={variant.cup_size}
-                        onChange={(e) => updateVariant(index, { cup_size: e.target.value })}
-                      />
-                      <Input
-                        className="col-span-2"
-                        placeholder="Color"
-                        value={variant.color}
-                        onChange={(e) => updateVariant(index, { color: e.target.value })}
-                      />
-                      <Input
-                        className="col-span-1"
-                        type="number"
-                        placeholder="MRP"
-                        value={variant.compare_at_price ?? ''}
-                        onChange={(e) =>
-                          updateVariant(index, {
-                            compare_at_price: e.target.value === '' ? null : Number(e.target.value),
-                          })
-                        }
-                      />
-                      <Input
-                        className="col-span-1"
-                        type="number"
-                        placeholder="Price"
-                        value={variant.price || ''}
-                        onChange={(e) => updateVariant(index, { price: Number(e.target.value) })}
-                      />
-                      <Input
-                        className="col-span-1"
-                        type="number"
-                        placeholder="Stock"
-                        value={variant.stock_quantity || ''}
-                        onChange={(e) => updateVariant(index, { stock_quantity: Number(e.target.value) })}
-                      />
-                      <div className="col-span-1 flex justify-end">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          title="Delete variant"
-                          onClick={() => removeVariant(index)}
-                        >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                  </div>
+                  </CardContent>
+                </Card>
 
                 {/* Images */}
-                <div className="flex flex-col gap-3 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">Images</h3>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm font-medium text-muted-foreground">Images</CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-3">
                   {colorGroups.map((color) => (
                     <div key={color ?? '_default'} className="flex flex-col gap-2 rounded-md border p-3">
                       <span className="text-sm font-medium capitalize">{color ? `${color} photos` : 'Product photos'}</span>
@@ -1304,11 +1347,15 @@ export function ProductsPage() {
                       </div>
                     </div>
                   ))}
-                </div>
+                  </CardContent>
+                </Card>
 
                 {/* Reviews */}
-                <div className="flex flex-col gap-2 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">Reviews</h3>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm font-medium text-muted-foreground">Reviews</CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-2">
                   {!editingId && <p className="text-sm text-muted-foreground">Save the product first to add reviews.</p>}
                   {editingId && (
                     <>
@@ -1405,7 +1452,8 @@ export function ProductsPage() {
                       </div>
                     </>
                   )}
-                </div>
+                  </CardContent>
+                </Card>
 
                 <DialogFooter>
                   <Button type="submit" disabled={saving}>
@@ -1426,234 +1474,240 @@ export function ProductsPage() {
       )}
 
       {data && (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px] flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                placeholder="Search by name, SKU, variant SKU, or brand"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8"
-              />
-            </div>
-            <Select value={categoryFilter} onValueChange={(value) => setCategoryFilter(value ?? 'all')}>
-              <SelectTrigger className="w-[170px]">
-                <SelectValue placeholder="All categories">
-                  {(value: string) =>
-                    value === 'all'
-                      ? 'All categories'
-                      : (categoriesData?.categories.find((c) => c.id === value)?.name ?? 'All categories')
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All categories</SelectItem>
-                {categoriesData?.categories.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value ?? 'all')}>
-              <SelectTrigger className="w-[150px]">
-                <SelectValue placeholder="All statuses">
-                  {(value: string) =>
-                    ({ all: 'All statuses', draft: 'Draft', active: 'Active', archived: 'Archived' } as Record<string, string>)[
-                      value
-                    ] ?? 'All statuses'
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                <SelectItem value="draft">Draft</SelectItem>
-                <SelectItem value="active">Active</SelectItem>
-                <SelectItem value="archived">Archived</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select value={stockFilter} onValueChange={(value) => setStockFilter(value ?? 'all')}>
-              <SelectTrigger className="w-[160px]">
-                <SelectValue placeholder="All stock levels">
-                  {(value: string) =>
-                    ({ all: 'All stock levels', in: 'In stock', low: 'Low stock', out: 'Out of stock' } as Record<string, string>)[
-                      value
-                    ] ?? 'All stock levels'
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All stock levels</SelectItem>
-                <SelectItem value="in">In stock</SelectItem>
-                <SelectItem value="low">Low stock</SelectItem>
-                <SelectItem value="out">Out of stock</SelectItem>
-              </SelectContent>
-            </Select>
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard label="Products" value={String(totalProductsCount)} />
+            <StatCard label="Active Products" value={String(activeProductsCount)} />
+            <StatCard label="Low Stock" value={String(lowStockCount)} />
+            <StatCard label="Out of Stock" value={String(outOfStockCount)} />
           </div>
 
-          {selectedIds.size > 0 && (
-            <div className="flex items-center gap-3 rounded-md bg-accent px-3 py-2 text-sm">
-              <span className="font-medium">{selectedIds.size} selected</span>
-              <Button variant="outline" size="sm" onClick={() => bulkSetStatus('active')}>
-                Set active
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => bulkSetStatus('archived')}>
-                Archive
-              </Button>
-              <Button variant="outline" size="sm" className="text-destructive" onClick={bulkDelete}>
-                Delete
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  printBarcodeLabels(
-                    data.products
-                      .filter((p) => selectedIds.has(p.id))
-                      .map((p) => ({ id: p.id, name: p.name, sku: p.sku, barcode: p.barcode, base_price: p.base_price }))
-                  )
-                }
-              >
-                <BarcodeIcon className="mr-1 h-3.5 w-3.5" />
-                Print labels
-              </Button>
-              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setSelectedIds(new Set())}>
-                Clear
-              </Button>
-            </div>
-          )}
-
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-8">
-                  <input
-                    type="checkbox"
-                    checked={visibleProducts.length > 0 && selectedIds.size === visibleProducts.length}
-                    onChange={toggleSelectAll}
-                    aria-label="Select all"
+          <Card>
+            <CardHeader>
+              <CardTitle>All products</CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[200px] flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    placeholder="Search by name, SKU, variant SKU, or brand"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="pl-8"
                   />
-                </TableHead>
-                <TableHead>Product</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Tags</TableHead>
-                <TableHead>
-                  <button type="button" className="flex items-center gap-1" onClick={toggleSort}>
-                    Price
-                    {sortKey === 'price' ? (
-                      sortDir === 'asc' ? (
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      ) : (
-                        <ArrowDown className="h-3.5 w-3.5" />
+                </div>
+                <Select value={categoryFilter} onValueChange={(value) => setCategoryFilter(value ?? 'all')}>
+                  <SelectTrigger className="w-[170px]">
+                    <SelectValue placeholder="All categories">
+                      {(value: string) =>
+                        value === 'all'
+                          ? 'All categories'
+                          : (categoriesData?.categories.find((c) => c.id === value)?.name ?? 'All categories')
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All categories</SelectItem>
+                    {categoriesData?.categories.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value ?? 'all')}>
+                  <SelectTrigger className="w-[150px]">
+                    <SelectValue placeholder="All statuses">
+                      {(value: string) =>
+                        ({ all: 'All statuses', draft: 'Draft', active: 'Active', archived: 'Archived' } as Record<string, string>)[
+                          value
+                        ] ?? 'All statuses'
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All statuses</SelectItem>
+                    <SelectItem value="draft">Draft</SelectItem>
+                    <SelectItem value="active">Active</SelectItem>
+                    <SelectItem value="archived">Archived</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={stockFilter} onValueChange={(value) => setStockFilter(value ?? 'all')}>
+                  <SelectTrigger className="w-[160px]">
+                    <SelectValue placeholder="All stock levels">
+                      {(value: string) =>
+                        ({ all: 'All stock levels', in: 'In stock', low: 'Low stock', out: 'Out of stock' } as Record<string, string>)[
+                          value
+                        ] ?? 'All stock levels'
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All stock levels</SelectItem>
+                    <SelectItem value="in">In stock</SelectItem>
+                    <SelectItem value="low">Low stock</SelectItem>
+                    <SelectItem value="out">Out of stock</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {selectedIds.size > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+                  <span className="font-medium">{selectedIds.size} selected</span>
+                  <Button variant="outline" size="sm" onClick={() => bulkSetStatus('active')}>
+                    Set active
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => bulkSetStatus('archived')}>
+                    Archive
+                  </Button>
+                  <Button variant="outline" size="sm" className="text-destructive" onClick={bulkDelete}>
+                    Delete
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      printBarcodeLabels(
+                        data.products
+                          .filter((p) => selectedIds.has(p.id))
+                          .map((p) => ({ id: p.id, name: p.name, sku: p.sku, barcode: p.barcode, base_price: p.base_price }))
                       )
-                    ) : (
-                      <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" />
-                    )}
-                  </button>
-                </TableHead>
-                <TableHead>Stock</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="w-28" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {visibleProducts.map((product) => {
-                const level = stockLevel(product)
-                const stock = stockOf(product)
-                return (
-                  <TableRow key={product.id}>
-                    <TableCell>
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.has(product.id)}
-                        onChange={() => toggleSelected(product.id)}
-                        aria-label={`Select ${product.name}`}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-3">
-                        <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-muted">
-                          {product.image_url && <img src={product.image_url} alt="" className="h-full w-full object-cover" />}
-                        </div>
-                        <div>
-                          <div className="font-medium">{product.name}</div>
-                          <div className="text-xs text-muted-foreground">
-                            {product.sku ?? 'No SKU'} · {product.product_variants.length} variant
-                            {product.product_variants.length === 1 ? '' : 's'}
-                          </div>
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>{product.category?.name ?? '—'}</TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        {(product.tags || []).map((slug) => (
-                          <Badge key={slug} variant="outline" className="text-xs">
-                            {getTagName(slug)}
-                          </Badge>
-                        ))}
-                        {(!product.tags || product.tags.length === 0) && (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div>{product.base_price}</div>
-                      {product.compare_at_price && product.compare_at_price > product.base_price && (
-                        <div className="text-xs text-muted-foreground line-through">{product.compare_at_price}</div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {level === 'out' && <Badge variant="destructive">Out of stock</Badge>}
-                      {level === 'low' && (
-                        <Badge className="border-transparent bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-400">
-                          Low: {stock}
-                        </Badge>
-                      )}
-                      {level === 'in' && (
-                        <Badge className="border-transparent bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-400">
-                          In stock: {stock}
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={statusVariant[product.status]}>{product.status}</Badge>
-                    </TableCell>
-                    <TableCell className="flex justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={!product.barcode}
-                        title={product.barcode ?? 'No barcode yet'}
-                        onClick={() =>
-                          printBarcodeLabels([
-                            { id: product.id, name: product.name, sku: product.sku, barcode: product.barcode, base_price: product.base_price },
-                          ])
-                        }
-                      >
-                        <BarcodeIcon className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button variant="ghost" size="sm" onClick={() => handleEdit(product)}>
-                        Edit
-                      </Button>
-                      <Button variant="ghost" size="sm" onClick={() => handleDelete(product.id, product.name)}>
-                        Delete
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-              {visibleProducts.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={8} className="text-center text-muted-foreground">
-                    {data.products.length === 0 ? 'No products yet.' : 'No products match your filters.'}
-                  </TableCell>
-                </TableRow>
+                    }
+                  >
+                    <BarcodeIcon className="mr-1 h-3.5 w-3.5" />
+                    Print labels
+                  </Button>
+                  <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setSelectedIds(new Set())}>
+                    Clear
+                  </Button>
+                </div>
               )}
-            </TableBody>
-          </Table>
-        </>
+
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-8">
+                      <Checkbox
+                        checked={visibleProducts.length > 0 && selectedIds.size === visibleProducts.length}
+                        onCheckedChange={toggleSelectAll}
+                        aria-label="Select all"
+                      />
+                    </TableHead>
+                    <TableHead>Product</TableHead>
+                    <TableHead>Category</TableHead>
+                    <TableHead>Tags</TableHead>
+                    <TableHead>
+                      <button type="button" className="flex items-center gap-1" onClick={toggleSort}>
+                        Price
+                        {sortKey === 'price' ? (
+                          sortDir === 'asc' ? (
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" />
+                        )}
+                      </button>
+                    </TableHead>
+                    <TableHead>Stock</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="w-28" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visibleProducts.map((product) => {
+                    const level = stockLevel(product)
+                    const stock = stockOf(product)
+                    return (
+                      <TableRow key={product.id}>
+                        <TableCell>
+                          <Checkbox
+                            checked={selectedIds.has(product.id)}
+                            onCheckedChange={() => toggleSelected(product.id)}
+                            aria-label={`Select ${product.name}`}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-3">
+                            <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md border bg-muted">
+                              {product.image_url && <img src={product.image_url} alt="" className="h-full w-full object-cover" />}
+                            </div>
+                            <div>
+                              <div className="font-medium">{product.name}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {product.sku ?? 'No SKU'} · {product.product_variants.length} variant
+                                {product.product_variants.length === 1 ? '' : 's'}
+                              </div>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">{product.category?.name ?? '—'}</TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {(product.tags || []).map((slug) => (
+                              <Badge key={slug} variant="outline" className="text-xs">
+                                {getTagName(slug)}
+                              </Badge>
+                            ))}
+                            {(!product.tags || product.tags.length === 0) && (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium">{formatCurrency(product.base_price)}</div>
+                          {product.compare_at_price && product.compare_at_price > product.base_price && (
+                            <div className="text-xs text-muted-foreground line-through">
+                              {formatCurrency(product.compare_at_price)}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {level === 'out' && <Badge variant="destructive">Out of stock</Badge>}
+                          {level === 'low' && <Badge variant="secondary">Low: {stock}</Badge>}
+                          {level === 'in' && <Badge variant="outline">In stock: {stock}</Badge>}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={statusVariant[product.status]}>{product.status}</Badge>
+                        </TableCell>
+                        <TableCell className="flex justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={!product.barcode}
+                            title={product.barcode ?? 'No barcode yet'}
+                            onClick={() =>
+                              printBarcodeLabels([
+                                { id: product.id, name: product.name, sku: product.sku, barcode: product.barcode, base_price: product.base_price },
+                              ])
+                            }
+                          >
+                            <BarcodeIcon className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => handleEdit(product)}>
+                            Edit
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => handleDelete(product.id, product.name)}>
+                            Delete
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                  {visibleProducts.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={8} className="text-center text-muted-foreground">
+                        {data.products.length === 0 ? 'No products yet.' : 'No products match your filters.'}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {/* Duplicate Product & SKU Audit Dialog */}

@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
-import { uploadImage, isConfigured } from '../lib/cloudinary.js';
+import { uploadImage, isConfigured, validateImageDataUri } from '../lib/cloudinary.js';
 import { supabaseAdmin } from '../config/supabase.js';
+import { requirePermission } from '../lib/inventoryLedger.js';
 
 const router = Router();
 
@@ -12,21 +13,29 @@ router.get('/status', requireAuth, (req, res) => {
 
 // Body: { image: "<base64 data URI>", folder?, filename? }  ->  { url }
 // On success the image is also cataloged in media_assets so it shows up in the Media Library.
-router.post('/image', requireAuth, async (req, res) => {
+router.post('/image', requireAuth, requirePermission('products.edit'), async (req, res) => {
   if (!isConfigured()) {
     return res.status(400).json({ error: 'Cloudinary is not configured in server/.env' });
   }
   const { image, folder, filename } = req.body;
-  if (!image) return res.status(400).json({ error: 'No image provided' });
+
+  let validated;
+  try {
+    validated = validateImageDataUri(image);
+  } catch (validationErr) {
+    return res.status(validationErr.statusCode || 400).json({
+      error: validationErr.message,
+      code: validationErr.code,
+    });
+  }
 
   try {
-    const uploaded = await uploadImage(image, folder || 'saint-roman');
+    const uploaded = await uploadImage(validated.dataUri, folder || 'saint-roman');
 
-    // Catalog it. A failure to record shouldn't fail the upload itself — the URL is already valid.
     const { error } = await supabaseAdmin.from('media_assets').insert({
       url: uploaded.url,
       public_id: uploaded.public_id,
-      original_filename: filename || null,
+      original_filename: filename ? String(filename).slice(0, 255) : null,
       folder: folder || 'saint-roman',
       format: uploaded.format,
       bytes: uploaded.bytes,
@@ -38,7 +47,7 @@ router.post('/image', requireAuth, async (req, res) => {
 
     res.json({ url: uploaded.url });
   } catch (err) {
-    res.status(502).json({ error: err.message });
+    res.status(err.statusCode || 502).json({ error: err.message });
   }
 });
 

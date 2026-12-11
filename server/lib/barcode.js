@@ -1,32 +1,40 @@
 import { supabaseAdmin } from '../config/supabase.js';
 
 // Internal-only barcode, same idea as Myntra/Flipkart's own SKU barcodes — NOT a retail
-// EAN/UPC (those have to be licensed from GS1). Format: ELR + 10 digits, Code128-safe
-// (digits only after the prefix keeps the barcode short and easy to scan at label size).
-// Never exposed on the public API — see server/routes/public.js.
+// EAN/UPC (those have to be licensed from GS1). Format: ELR + 10 digits (products) or
+// ELRV + 10 digits (variants), Code128-safe. Never exposed on the public API.
 function randomDigits(length) {
-    let out = '';
-    for (let i = 0; i < length; i++) out += Math.floor(Math.random() * 10);
-    return out;
+  let out = '';
+  for (let i = 0; i < length; i++) out += Math.floor(Math.random() * 10);
+  return out;
 }
 
-function generateCandidate() {
-    return `ELR${randomDigits(10)}`;
+async function isBarcodeUsed(candidate) {
+  const [prodRes, varRes] = await Promise.all([
+    supabaseAdmin.from('products').select('id').eq('barcode', candidate).maybeSingle(),
+    supabaseAdmin.from('product_variants').select('id').eq('barcode', candidate).maybeSingle(),
+  ]);
+  if (prodRes.error) throw new Error(`Barcode uniqueness check failed (products): ${prodRes.error.message}`);
+  if (varRes.error && !varRes.error.message?.includes('column product_variants.barcode does not exist')) {
+    throw new Error(`Barcode uniqueness check failed (variants): ${varRes.error.message}`);
+  }
+  return Boolean(prodRes.data || varRes.data);
 }
 
-// Generates a barcode guaranteed unique against the products table. Retries on the rare
-// collision (10 random digits = 1 in 10B, but the check costs nothing to be safe).
+async function generateWithPrefix(prefix) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = `${prefix}${randomDigits(10)}`;
+    if (!(await isBarcodeUsed(candidate))) return candidate;
+  }
+  throw new Error(`Could not generate a unique barcode (${prefix}) after 8 attempts`);
+}
+
+// Generates a product barcode guaranteed unique across both products and product_variants.
 export async function generateUniqueBarcode() {
-    for (let attempt = 0; attempt < 5; attempt++) {
-        const candidate = generateCandidate();
-        const { data, error } = await supabaseAdmin
-            .from('products')
-            .select('id')
-            .eq('barcode', candidate)
-            .maybeSingle();
+  return generateWithPrefix('ELR');
+}
 
-        if (error) throw new Error(`Barcode uniqueness check failed: ${error.message}`);
-        if (!data) return candidate;
-    }
-    throw new Error('Could not generate a unique barcode after 5 attempts');
+// Generates a variant-level barcode guaranteed unique across both products and product_variants.
+export async function generateUniqueVariantBarcode() {
+  return generateWithPrefix('ELRV');
 }

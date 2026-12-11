@@ -3,6 +3,9 @@ import { supabaseAdmin } from '../config/supabase.js';
 import { validateCoupon } from '../lib/coupons.js';
 import { createTicket } from '../lib/supportTickets.js';
 import { requireCustomer } from './customer.js';
+import { computeAvailableStock } from '../lib/stockStatus.js';
+import { recordRecentlyViewed, getPublicRecentlyViewed } from './recentlyViewed.js';
+import { getGuestWishlist, addGuestWishlist, removeGuestWishlist } from './wishlist.js';
 
 const router = Router();
 
@@ -341,15 +344,28 @@ router.get('/facets', async (req, res) => {
 router.get('/products/:slug', async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from('products')
-    .select('id, name, slug, description, short_description, image_url, base_price, compare_at_price, brand, sku, gst_percent, specifications, category:categories(id, name, slug), product_variants(id, size, color, cup_size, price, stock_quantity), product_images(url, alt_text, position, color, sort_order), product_reviews(id, author_name, rating, title, body, is_published, created_at)')
+    .select(
+      'id, name, slug, description, short_description, image_url, base_price, compare_at_price, brand, sku, gst_percent, specifications, fabric_composition, care_instructions, fit_notes, country_of_origin, seo_title, seo_description, category:categories(id, name, slug), product_variants(id, size, color, cup_size, price, compare_at_price, stock_quantity, reserved_quantity, damaged_quantity, quarantined_quantity), product_images(url, alt_text, position, color, sort_order), product_reviews(id, author_name, rating, title, body, is_published, created_at)'
+    )
     .eq('slug', req.params.slug)
     .eq('status', 'active')
     .single();
 
   if (error) return res.status(404).json({ error: 'Product not found' });
 
+  const safeVariants = (data.product_variants || []).map((v) => ({
+    id: v.id,
+    size: v.size,
+    color: v.color,
+    cup_size: v.cup_size,
+    price: v.price,
+    compare_at_price: v.compare_at_price,
+    stock_quantity: computeAvailableStock(v),
+  }));
+
   const product = {
     ...data,
+    product_variants: safeVariants,
     ...ratingSummary(data.product_reviews),
     product_reviews: (data.product_reviews || [])
       .filter((r) => r.is_published)
@@ -363,13 +379,20 @@ router.get('/products/:slug', async (req, res) => {
 router.get('/categories', async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from('categories')
-    .select('id, name, slug, description, image_url')
+    .select('id, name, slug, description, image_url, parent_id, sort_order, seo_title, seo_description')
     .eq('is_active', true)
     .order('sort_order', { ascending: true });
 
   if (error) return res.status(500).json({ error: error.message });
   res.json({ categories: data });
 });
+
+// Member 2 storefront engagement endpoints (Recently Viewed & Guest Wishlist)
+router.post('/recently-viewed', recordRecentlyViewed);
+router.get('/recently-viewed', getPublicRecentlyViewed);
+router.get('/wishlist', getGuestWishlist);
+router.post('/wishlist', addGuestWishlist);
+router.delete('/wishlist/:productId', removeGuestWishlist);
 
 // GET /api/public/blog-posts — published posts only, list view (no `content`, kept for the
 // single-post page below). Supports ?limit= (default 12, max 48) and ?offset= pagination.

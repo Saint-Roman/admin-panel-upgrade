@@ -13,6 +13,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApiResource } from '@/hooks/useSupabase'
 import { apiFetch } from '@/lib/api'
+import { formatCurrency } from '@/lib/currency'
 import { toast } from 'sonner'
 
 interface Member {
@@ -40,6 +41,7 @@ export function CrmPage() {
   }>('/crm/segments')
 
   const [open, setOpen] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [minOrders, setMinOrders] = useState('0')
@@ -48,26 +50,39 @@ export function CrmPage() {
   const [expanded, setExpanded] = useState<string | null>(null)
 
   function resetForm() {
+    setEditingId(null)
     setName('')
     setDescription('')
     setMinOrders('0')
     setMinSpend('0')
   }
 
+  function handleEdit(seg: Segment) {
+    setEditingId(seg.id)
+    setName(seg.name)
+    setDescription(seg.description ?? '')
+    setMinOrders(String(seg.min_orders))
+    setMinSpend(String(seg.min_spend))
+    setOpen(true)
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setSaving(true)
     try {
-      await apiFetch('/crm/segments', {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          description: description || null,
-          min_orders: Number(minOrders) || 0,
-          min_spend: Number(minSpend) || 0,
-        }),
-      })
-      toast.success('Segment created')
+      const payload = {
+        name,
+        description: description || null,
+        min_orders: Number(minOrders) || 0,
+        min_spend: Number(minSpend) || 0,
+      }
+      if (editingId) {
+        await apiFetch(`/crm/segments/${editingId}`, { method: 'PUT', body: JSON.stringify(payload) })
+        toast.success('Segment updated')
+      } else {
+        await apiFetch('/crm/segments', { method: 'POST', body: JSON.stringify(payload) })
+        toast.success('Segment created')
+      }
       setOpen(false)
       resetForm()
       refetch()
@@ -104,7 +119,7 @@ export function CrmPage() {
           <DialogTrigger render={<Button>New segment</Button>} />
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>New segment</DialogTitle>
+              <DialogTitle>{editingId ? 'Edit segment' : 'New segment'}</DialogTitle>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
@@ -127,7 +142,7 @@ export function CrmPage() {
               </div>
               <DialogFooter>
                 <Button type="submit" disabled={saving}>
-                  {saving ? 'Saving…' : 'Create'}
+                  {saving ? 'Saving…' : editingId ? 'Save changes' : 'Create'}
                 </Button>
               </DialogFooter>
             </form>
@@ -159,7 +174,7 @@ export function CrmPage() {
                     )}
                   </TableCell>
                   <TableCell className="text-muted-foreground">
-                    ≥ {seg.min_orders} orders · ≥ ₹{seg.min_spend} spent
+                    ≥ {seg.min_orders} orders · ≥ {formatCurrency(Number(seg.min_spend || 0))} spent
                   </TableCell>
                   <TableCell>
                     <button
@@ -169,7 +184,10 @@ export function CrmPage() {
                       {seg.member_count}
                     </button>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="flex justify-end gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => handleEdit(seg)}>
+                      Edit
+                    </Button>
                     <Button variant="ghost" size="sm" onClick={() => handleDelete(seg.id, seg.name)}>
                       Delete
                     </Button>
@@ -186,7 +204,7 @@ export function CrmPage() {
                             <li key={m.id} className="flex justify-between">
                               <span>{m.name}{m.email ? ` · ${m.email}` : ''}</span>
                               <span className="text-muted-foreground">
-                                {m.order_count} orders · ₹{m.lifetime_value}
+                                {m.order_count} orders · {formatCurrency(Number(m.lifetime_value || 0))}
                               </span>
                             </li>
                           ))}

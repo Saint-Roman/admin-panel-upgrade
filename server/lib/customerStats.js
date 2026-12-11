@@ -1,15 +1,37 @@
 import { supabaseAdmin } from '../config/supabase.js';
 
-// Computes each customer's order_count + lifetime_value from real orders each time it's called
-// (never stored/cached, so it can't go stale) — shared by the admin Customers list
-// (routes/customers.js) and CRM segment evaluation (routes/crm.js), so both always agree on the
-// same live snapshot instead of two independent copies of this join drifting apart.
-export async function loadCustomersWithStats() {
-  const { data, error } = await supabaseAdmin.from('customers').select('id, name, email, phone, notes, orders(id, total)');
+const EXCLUDED_ORDER_STATUSES = new Set(['cancelled', 'refund_completed']);
+
+export function maskEmail(email) {
+  if (!email || typeof email !== 'string') return email ?? null;
+  const [local, domain] = email.split('@');
+  if (!domain) return '***';
+  const visible = local.slice(0, 2);
+  return `${visible}${'*'.repeat(Math.max(2, local.length - 2))}@${domain}`;
+}
+
+export function maskPhone(phone) {
+  if (!phone || typeof phone !== 'string') return phone ?? null;
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length <= 4) return '****';
+  return `${'*'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-4)}`;
+}
+
+// Computes each customer's order_count + lifetime_value excluding cancelled/refunded orders.
+export async function loadCustomersWithStats({ maskPii = false } = {}) {
+  const { data, error } = await supabaseAdmin
+    .from('customers')
+    .select('id, name, email, phone, notes, orders(id, total, status)');
   if (error) throw new Error(error.message);
-  return data.map(({ orders, ...customer }) => ({
-    ...customer,
-    order_count: orders.length,
-    lifetime_value: orders.reduce((sum, o) => sum + Number(o.total), 0),
-  }));
+
+  return (data ?? []).map(({ orders, ...customer }) => {
+    const validOrders = (orders ?? []).filter((o) => !EXCLUDED_ORDER_STATUSES.has(o.status));
+    return {
+      ...customer,
+      email: maskPii ? maskEmail(customer.email) : customer.email,
+      phone: maskPii ? maskPhone(customer.phone) : customer.phone,
+      order_count: validOrders.length,
+      lifetime_value: validOrders.reduce((sum, o) => sum + Number(o.total || 0), 0),
+    };
+  });
 }

@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import { apiLimiter, authLimiter, aiLimiter, publicWriteLimiter } from './middleware/rateLimit.js';
 import authRoutes from './routes/auth.js';
 import settingsRoutes from './routes/settings.js';
 import categoriesRoutes from './routes/categories.js';
@@ -34,6 +36,7 @@ import customerAccountRoutes from './routes/customer.js';
 import whatsappRoutes from './routes/whatsapp.js';
 import abandonedCartsRoutes from './routes/abandonedCarts.js';
 import newsletterRoutes from './routes/newsletter.js';
+import searchRoutes from './routes/search.js';
 import { runScheduledReminders } from './lib/abandonedCarts.js';
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -49,29 +52,30 @@ const CORS_ORIGIN = (process.env.CORS_ORIGIN || 'http://localhost:5173').split('
 // of "saint-roman-admin") — so an exact-match CORS_ORIGIN list silently breaks the
 // moment a service is renamed. Any *.onrender.com subdomain starting with
 // "saint-roman" is trusted the same way, on top of the explicit CORS_ORIGIN list.
+const isProduction = process.env.NODE_ENV === 'production';
+
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+
 app.use(cors({
   origin: function (origin, callback) {
-    // Allow requests with no origin (server-to-server, curl, Postman, etc.)
     if (!origin) return callback(null, true);
-    // Allow any localhost port in development
-    if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return callback(null, true);
-    // Allow any Render deployment of this project, regardless of the exact service name
+    if (!isProduction && /^https?:\/\/localhost(:\d+)?$/.test(origin)) return callback(null, true);
     if (/^https:\/\/saint-roman[a-z0-9-]*\.onrender\.com$/.test(origin)) return callback(null, true);
-    // Also allow any explicitly listed non-localhost origins (for production)
     if (CORS_ORIGIN.includes(origin)) return callback(null, true);
     callback(new Error('Not allowed by CORS'));
   }
 }));
-// Limit raised from the 100kb default so base64-encoded image uploads (/api/upload/image) fit.
-// Base64 inflates raw bytes by ~33%, so 25mb here covers photos up to ~18mb raw.
-// `verify` stashes the raw request body on req.rawBody — needed by routes/whatsapp.js to check
-// Meta's X-Hub-Signature-256 header, which has to be computed over the exact bytes received, not
-// the re-serialized (and potentially differently-formatted) parsed JSON.
-app.use(express.json({ limit: '25mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 
+// Keep global JSON payload tight (1mb) while capturing req.rawBody for webhook HMAC verification.
+// Base64 image uploads on /api/upload get a dedicated 25mb parser below.
+const captureRawBody = (req, _res, buf) => { req.rawBody = buf; };
+app.use('/api/upload', express.json({ limit: '25mb', verify: captureRawBody }));
+app.use(express.json({ limit: '1mb', verify: captureRawBody }));
+
+app.use('/api', apiLimiter);
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
-app.use('/api/auth', authRoutes);
+app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/categories', categoriesRoutes);
 app.use('/api/products', productsRoutes);
@@ -81,7 +85,7 @@ app.use('/api/cms', cmsRoutes);
 app.use('/api/customers', customersRoutes);
 app.use('/api/returns', returnsRoutes);
 app.use('/api/finance', financeRoutes);
-app.use('/api/public', publicRoutes);
+app.use('/api/public', (req, res, next) => (req.method === 'POST' ? publicWriteLimiter(req, res, next) : next()), publicRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/coupons', couponsRoutes);
 app.use('/api/reports', reportsRoutes);
@@ -95,7 +99,7 @@ app.use('/api/influencers', influencersRoutes);
 app.use('/api/marketing', marketingRoutes);
 app.use('/api/shipping', shippingRoutes);
 app.use('/api/crm', crmRoutes);
-app.use('/api/ai', aiRoutes);
+app.use('/api/ai', aiLimiter, aiRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/api/tags', tagsRoutes);
@@ -106,6 +110,7 @@ app.use('/api/customer', customerAccountRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/abandoned-carts', abandonedCartsRoutes);
 app.use('/api/newsletter', newsletterRoutes);
+app.use('/api/search', searchRoutes);
 app.use((err, req, res, next) => {
   console.error(err);
   if (err.type === 'entity.too.large') {

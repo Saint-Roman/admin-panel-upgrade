@@ -12,10 +12,19 @@ interface Status {
   configured: boolean
   provider: string
   model: string
+  available?: boolean
+  last_checked_at?: string | null
+  last_success_at?: string | null
+  last_error?: string | null
+  features?: {
+    product_description: boolean
+    seo_metadata: boolean
+    require_human_approval: boolean
+  }
 }
 
 export function AiPage() {
-  const { data: status, loading } = useApiResource<Status>('/ai/status')
+  const { data: status, loading, error, status: httpStatus, refetch } = useApiResource<Status>('/ai/status')
 
   const [name, setName] = useState('')
   const [brand, setBrand] = useState('')
@@ -29,6 +38,23 @@ export function AiPage() {
 
   const [genDesc, setGenDesc] = useState(false)
   const [genSeo, setGenSeo] = useState(false)
+  const [testing, setTesting] = useState(false)
+
+  const aiDisabled = !status?.configured
+
+  async function handleTestConnection() {
+    setTesting(true)
+    try {
+      await apiFetch('/ai/test', { method: 'POST' })
+      toast.success('AI connection verified successfully')
+      refetch()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'AI connection test failed')
+      refetch()
+    } finally {
+      setTesting(false)
+    }
+  }
 
   async function handleGenerateDescription() {
     if (!name) {
@@ -78,21 +104,39 @@ export function AiPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold">AI Control Center</h1>
-        {status && (
-          <p className="text-sm text-muted-foreground">
-            Provider: {status.provider} · Model: {status.model} ·{' '}
-            {status.configured ? (
-              <span className="text-green-600">key configured</span>
-            ) : (
-              <span className="text-destructive">no API key</span>
-            )}
-          </p>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">AI Control Center</h1>
+          {status && (
+            <p className="text-sm text-muted-foreground">
+              Provider: {status.provider} · Model: {status.model} ·{' '}
+              {status.configured ? (
+                <span className="text-green-600">API key configured</span>
+              ) : (
+                <span className="text-destructive">no API key</span>
+              )}
+              {status.last_checked_at && (
+                <span> · Last check: {new Date(status.last_checked_at).toLocaleTimeString()}</span>
+              )}
+            </p>
+          )}
+        </div>
+        <Button variant="outline" size="sm" onClick={handleTestConnection} disabled={testing || loading}>
+          {testing ? 'Testing…' : 'Test connection'}
+        </Button>
       </div>
 
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {!loading && error && httpStatus === 403 && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+          Permission denied — your role does not have access to the AI Center.
+        </div>
+      )}
+      {status?.configured && status.last_error && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+          Last AI error: {status.last_error}
+        </div>
+      )}
 
       {status && !status.configured && (
         <Card className="border-destructive/40">
@@ -143,13 +187,16 @@ GEMINI_MODEL=gemini-2.0-flash   # optional`}
               <Input id="ai-tone" value={tone} onChange={(e) => setTone(e.target.value)} placeholder="e.g. bold, minimal, luxury" />
             </div>
             <div className="flex gap-2">
-              <Button onClick={handleGenerateDescription} disabled={genDesc}>
+              <Button onClick={handleGenerateDescription} disabled={genDesc || aiDisabled}>
                 {genDesc ? 'Generating…' : 'Generate description'}
               </Button>
-              <Button variant="outline" onClick={handleGenerateSeo} disabled={genSeo}>
+              <Button variant="outline" onClick={handleGenerateSeo} disabled={genSeo || aiDisabled}>
                 {genSeo ? 'Generating…' : 'Generate SEO'}
               </Button>
             </div>
+            <p className="text-xs text-muted-foreground">
+              Human review required: AI-generated copy is never auto-published without staff review.
+            </p>
           </CardContent>
         </Card>
 

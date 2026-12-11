@@ -1,8 +1,19 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { supabaseAdmin } from '../config/supabase.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { validateBody } from '../middleware/validate.js';
 
 const router = Router();
+router.use(requireAuth, requirePermission('cms.manage'));
+
+const faqSchema = z.object({
+  question: z.string().trim().min(1, 'Question is required').max(500),
+  answer: z.string().trim().min(1, 'Answer is required').max(5000),
+  category: z.string().trim().max(100).optional().default('General'),
+  sort_order: z.coerce.number().int().min(0).max(9999).default(0),
+  is_active: z.boolean().optional().default(true),
+});
 
 // --- Blog posts ---
 
@@ -76,13 +87,19 @@ router.get('/faqs', requireAuth, async (req, res) => {
   res.json({ faqs: data });
 });
 
-router.post('/faqs', requireAuth, async (req, res) => {
+router.post('/faqs', validateBody(faqSchema), async (req, res) => {
   const { data, error } = await supabaseAdmin.from('faqs').insert(req.body).select().single();
   if (error) return res.status(400).json({ error: error.message });
   res.status(201).json({ faq: data });
 });
 
-router.put('/faqs/:id', requireAuth, async (req, res) => {
+router.put('/faqs/:id', validateBody(faqSchema.partial()), async (req, res) => {
+  if (req.body.question !== undefined && !req.body.question.trim()) {
+    return res.status(400).json({ error: 'Question cannot be empty' });
+  }
+  if (req.body.answer !== undefined && !req.body.answer.trim()) {
+    return res.status(400).json({ error: 'Answer cannot be empty' });
+  }
   const { data, error } = await supabaseAdmin
     .from('faqs')
     .update({ ...req.body, updated_at: new Date().toISOString() })

@@ -205,6 +205,13 @@ export function SupportPage() {
   const [savingNote, setSavingNote] = useState(false)
   const [transcript, setTranscript] = useState<TranscriptMessage[] | null>(null)
   const [transcriptLoading, setTranscriptLoading] = useState(false)
+  const [replyMessages, setReplyMessages] = useState<
+    { id: string; sender_name: string | null; channel: string; body: string; delivery_status: string; created_at: string }[]
+  >([])
+  const [replyChannel, setReplyChannel] = useState<'email' | 'whatsapp' | 'internal'>('email')
+  const [replyBody, setReplyBody] = useState('')
+  const [sendingReply, setSendingReply] = useState(false)
+  const [resumingBot, setResumingBot] = useState(false)
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(searchInput), 300)
@@ -241,6 +248,54 @@ export function SupportPage() {
       .catch(() => setTranscript([]))
       .finally(() => setTranscriptLoading(false))
   }, [drawerTicketId, drawerTicket?.source])
+
+  useEffect(() => {
+    if (!drawerTicketId) {
+      setReplyMessages([])
+      setReplyBody('')
+      return
+    }
+    setReplyChannel(drawerTicket?.source === 'whatsapp' ? 'whatsapp' : 'email')
+    apiFetch(`/support/${drawerTicketId}/messages`)
+      .then((res: { messages: typeof replyMessages }) => setReplyMessages(res.messages ?? []))
+      .catch(() => setReplyMessages([]))
+  }, [drawerTicketId, drawerTicket?.source])
+
+  async function handleSendReply() {
+    if (!drawerTicketId || !replyBody.trim()) return
+    setSendingReply(true)
+    try {
+      const res = await apiFetch(`/support/${drawerTicketId}/reply`, {
+        method: 'POST',
+        body: JSON.stringify({ channel: replyChannel, body: replyBody.trim() }),
+      })
+      setReplyMessages((prev) => [...prev, res.message])
+      setReplyBody('')
+      if (res.delivery_status === 'sent') {
+        toast.success(`Reply sent via ${replyChannel}`)
+      } else {
+        toast.warning(`Reply logged (${res.delivery_status}${res.delivery_note ? `: ${res.delivery_note}` : ''})`)
+      }
+      refetch()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to send reply')
+    } finally {
+      setSendingReply(false)
+    }
+  }
+
+  async function handleResumeBot() {
+    if (!drawerTicketId) return
+    setResumingBot(true)
+    try {
+      await apiFetch(`/support/${drawerTicketId}/resume-bot`, { method: 'POST' })
+      toast.success('WhatsApp conversation closed — bot will resume on next customer message')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to resume WhatsApp bot')
+    } finally {
+      setResumingBot(false)
+    }
+  }
 
   function resetFilters() {
     setActiveStatus('')
@@ -579,7 +634,12 @@ export function SupportPage() {
 
                 {drawerTicket.source === 'whatsapp' && (
                   <div>
-                    <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">WhatsApp transcript</h3>
+                    <div className="mb-2 flex items-center justify-between">
+                      <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">WhatsApp transcript</h3>
+                      <Button variant="outline" size="sm" onClick={handleResumeBot} disabled={resumingBot}>
+                        {resumingBot ? 'Resuming…' : 'Resume bot'}
+                      </Button>
+                    </div>
                     {transcriptLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
                     {!transcriptLoading && transcript && transcript.length === 0 && (
                       <p className="text-sm text-muted-foreground">No messages logged.</p>
@@ -602,6 +662,44 @@ export function SupportPage() {
                     )}
                   </div>
                 )}
+
+                <div>
+                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Customer Reply</h3>
+                  {replyMessages.length > 0 && (
+                    <div className="mb-3 flex max-h-48 flex-col gap-1.5 overflow-y-auto rounded-lg border p-2.5 text-xs">
+                      {replyMessages.map((m) => (
+                        <div key={m.id} className="rounded bg-muted/40 p-2">
+                          <div className="mb-0.5 flex items-center justify-between text-muted-foreground">
+                            <span>{m.sender_name || 'Agent'} · {m.channel}</span>
+                            <span>{m.delivery_status}</span>
+                          </div>
+                          <p className="whitespace-pre-wrap text-foreground">{m.body}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-2">
+                    <Select value={replyChannel} onValueChange={(v) => v && setReplyChannel(v as 'email' | 'whatsapp' | 'internal')}>
+                      <SelectTrigger size="sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="email">Send via Email</SelectItem>
+                        <SelectItem value="whatsapp">Send via WhatsApp</SelectItem>
+                        <SelectItem value="internal">Log Internal Reply</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Textarea
+                      value={replyBody}
+                      onChange={(e) => setReplyBody(e.target.value)}
+                      rows={3}
+                      placeholder="Write a reply to the customer…"
+                    />
+                    <Button size="sm" onClick={handleSendReply} disabled={sendingReply || !replyBody.trim()}>
+                      {sendingReply ? 'Sending…' : `Send ${replyChannel} reply`}
+                    </Button>
+                  </div>
+                </div>
 
                 <div>
                   <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Internal note</h3>

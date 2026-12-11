@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApiResource } from '@/hooks/useSupabase'
 import { apiFetch } from '@/lib/api'
@@ -23,6 +24,7 @@ interface Customer {
   name: string | null
   email: string | null
   phone: string | null
+  whatsapp_opted_out?: boolean
 }
 
 interface AbandonedCart {
@@ -34,10 +36,30 @@ interface AbandonedCart {
   items: CartItem[]
 }
 
+interface WhatsAppHealth {
+  configured: boolean
+  whatsapp_api_configured: boolean
+  template_name: string | null
+  template_lang: string
+  abandon_hours: number
+  frequency_cap_hours: number
+}
+
 interface AbandonedCartsResponse {
   configured: boolean
+  health?: WhatsAppHealth
   hours: number
   carts: AbandonedCart[]
+}
+
+interface WhatsAppLog {
+  id: string
+  phone: string
+  template_name: string | null
+  status: 'sent' | 'failed' | 'suppressed'
+  error_message: string | null
+  suppression_reason: string | null
+  created_at: string
 }
 
 const HOUR_FILTERS = [
@@ -61,6 +83,7 @@ export function AbandonedCartsPage() {
   const { data, loading, error, refetch } = useApiResource<AbandonedCartsResponse>(
     `/abandoned-carts?hours=${hours}`
   )
+  const { data: logsData, refetch: refetchLogs } = useApiResource<{ logs: WhatsAppLog[] }>('/abandoned-carts/logs')
   const [sendingId, setSendingId] = useState<string | null>(null)
 
   async function handleSendReminder(cart: AbandonedCart) {
@@ -69,8 +92,10 @@ export function AbandonedCartsPage() {
       await apiFetch(`/abandoned-carts/${cart.id}/send-reminder`, { method: 'POST' })
       toast.success(`Reminder sent to ${customerName(cart.customer)}`)
       refetch()
+      refetchLogs()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to send reminder')
+      refetchLogs()
     } finally {
       setSendingId(null)
     }
@@ -100,13 +125,18 @@ export function AbandonedCartsPage() {
         </div>
       </div>
 
-      {data && !data.configured && (
-        <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
-          WhatsApp reminders aren't set up yet — add WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, and
-          WHATSAPP_ABANDONED_CART_TEMPLATE (a Meta-approved message template) to the server's
-          environment to enable sending. The automatic 30-minute check already runs — it just has
-          nothing to send with yet.
-        </p>
+      {data?.health && (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/30 p-3 text-sm">
+          <Badge variant={data.health.configured ? 'default' : 'destructive'}>
+            {data.health.configured ? 'WhatsApp Connected' : 'WhatsApp Not Configured'}
+          </Badge>
+          <span className="text-muted-foreground">
+            Template: <code>{data.health.template_name || 'unset'}</code> ({data.health.template_lang})
+          </span>
+          <span className="text-muted-foreground">
+            Delay: {data.health.abandon_hours}h · Frequency cap: 1 per {data.health.frequency_cap_hours}h
+          </span>
+        </div>
       )}
 
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -154,10 +184,14 @@ export function AbandonedCartsPage() {
                 <TableCell className="text-right">
                   <Button
                     size="sm"
-                    disabled={!data.configured || !cart.customer?.phone || sendingId === cart.id}
+                    disabled={!data.configured || !cart.customer?.phone || Boolean(cart.customer?.whatsapp_opted_out) || sendingId === cart.id}
                     onClick={() => handleSendReminder(cart)}
                   >
-                    {sendingId === cart.id ? 'Sending…' : 'Send reminder'}
+                    {cart.customer?.whatsapp_opted_out
+                      ? 'Opted out'
+                      : sendingId === cart.id
+                      ? 'Sending…'
+                      : 'Send reminder'}
                   </Button>
                 </TableCell>
               </TableRow>
@@ -171,6 +205,40 @@ export function AbandonedCartsPage() {
             )}
           </TableBody>
         </Table>
+      )}
+
+      {logsData && logsData.logs.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h2 className="text-base font-semibold">Recent WhatsApp Delivery & Suppression Log</h2>
+          <div className="overflow-x-auto rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Time</TableHead>
+                  <TableHead>Phone</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Details</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {logsData.logs.map((log) => (
+                  <TableRow key={log.id}>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">
+                      {new Date(log.created_at).toLocaleString('en-IN')}
+                    </TableCell>
+                    <TableCell>{log.phone}</TableCell>
+                    <TableCell>
+                      <Badge variant={log.status === 'sent' ? 'default' : 'outline'}>{log.status}</Badge>
+                    </TableCell>
+                    <TableCell className="text-sm text-muted-foreground">
+                      {log.error_message || log.suppression_reason || log.template_name || '—'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
       )}
     </div>
   )

@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { supabaseAdmin } from '../config/supabase.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requirePermission } from '../middleware/auth.js';
 
 const router = Router();
+router.use(requireAuth, requirePermission('marketing.manage'));
 
 // List campaigns with attributed performance computed from real orders.
 // A campaign's revenue/orders come from orders whose coupon_code matches the campaign's
@@ -16,8 +17,9 @@ router.get('/', requireAuth, async (req, res) => {
 
   const { data: orders, error: ordersError } = await supabaseAdmin
     .from('orders')
-    .select('coupon_code, total')
-    .not('coupon_code', 'is', null);
+    .select('coupon_code, total, status')
+    .not('coupon_code', 'is', null)
+    .not('status', 'in', '(cancelled,refund_completed)');
   if (ordersError) return res.status(500).json({ error: ordersError.message });
 
   const statsByCoupon = new Map();

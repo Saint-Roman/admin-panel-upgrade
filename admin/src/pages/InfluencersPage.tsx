@@ -20,6 +20,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApiResource } from '@/hooks/useSupabase'
 import { apiFetch } from '@/lib/api'
+import { formatCurrency } from '@/lib/currency'
 import { toast } from 'sonner'
 
 interface Coupon {
@@ -41,6 +42,7 @@ export function InfluencersPage() {
   const { data: couponsData } = useApiResource<{ coupons: Coupon[] }>('/coupons')
 
   const [open, setOpen] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [couponCode, setCouponCode] = useState('')
@@ -48,26 +50,39 @@ export function InfluencersPage() {
   const [saving, setSaving] = useState(false)
 
   function resetForm() {
+    setEditingId(null)
     setName('')
     setEmail('')
     setCouponCode('')
     setCommissionPercent('10')
   }
 
+  function handleEdit(inf: Influencer) {
+    setEditingId(inf.id)
+    setName(inf.name)
+    setEmail(inf.email ?? '')
+    setCouponCode(inf.coupon_code ?? '')
+    setCommissionPercent(String(inf.commission_percent ?? 10))
+    setOpen(true)
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setSaving(true)
     try {
-      await apiFetch('/influencers', {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          email: email || null,
-          coupon_code: couponCode || null,
-          commission_percent: Number(commissionPercent) || 0,
-        }),
-      })
-      toast.success('Influencer created')
+      const payload = {
+        name,
+        email: email || null,
+        coupon_code: couponCode || null,
+        commission_percent: Number(commissionPercent) || 0,
+      }
+      if (editingId) {
+        await apiFetch(`/influencers/${editingId}`, { method: 'PUT', body: JSON.stringify(payload) })
+        toast.success('Influencer updated')
+      } else {
+        await apiFetch('/influencers', { method: 'POST', body: JSON.stringify(payload) })
+        toast.success('Influencer created')
+      }
       setOpen(false)
       resetForm()
       refetch()
@@ -97,7 +112,7 @@ export function InfluencersPage() {
           <DialogTrigger render={<Button>New influencer</Button>} />
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>New influencer</DialogTitle>
+              <DialogTitle>{editingId ? 'Edit influencer' : 'New influencer'}</DialogTitle>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
@@ -134,7 +149,7 @@ export function InfluencersPage() {
               </div>
               <DialogFooter>
                 <Button type="submit" disabled={saving}>
-                  {saving ? 'Saving…' : 'Create'}
+                  {saving ? 'Saving…' : editingId ? 'Save changes' : 'Create'}
                 </Button>
               </DialogFooter>
             </form>
@@ -163,9 +178,12 @@ export function InfluencersPage() {
                 <TableCell className="font-medium">{inf.name}</TableCell>
                 <TableCell className="text-muted-foreground">{inf.coupon_code ?? '—'}</TableCell>
                 <TableCell>{inf.commission_percent}%</TableCell>
-                <TableCell>₹{inf.sales}</TableCell>
-                <TableCell>₹{inf.commission_earned}</TableCell>
-                <TableCell>
+                <TableCell>{formatCurrency(Number(inf.sales || 0))}</TableCell>
+                <TableCell>{formatCurrency(Number(inf.commission_earned || 0))}</TableCell>
+                <TableCell className="flex justify-end gap-1">
+                  <Button variant="ghost" size="sm" onClick={() => handleEdit(inf)}>
+                    Edit
+                  </Button>
                   <Button variant="ghost" size="sm" onClick={() => handleDelete(inf.id, inf.name)}>
                     Delete
                   </Button>

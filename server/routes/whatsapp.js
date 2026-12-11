@@ -15,7 +15,8 @@ router.get('/webhook', (req, res) => {
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
 
-  if (mode === 'subscribe' && token === process.env.WHATSAPP_VERIFY_TOKEN) {
+  const expectedToken = process.env.WHATSAPP_VERIFY_TOKEN;
+  if (mode === 'subscribe' && expectedToken && token === expectedToken) {
     return res.status(200).send(challenge);
   }
   res.sendStatus(403);
@@ -106,6 +107,20 @@ async function handleInboundMessage(message) {
   }
 
   const input = extractInput(message);
+  if (input && /^(stop|unsubscribe|optout|opt out)$/i.test(input.trim())) {
+    const digits = String(phone).replace(/\D/g, '').slice(-10);
+    if (digits.length === 10) {
+      await supabaseAdmin
+        .from('customers')
+        .update({ whatsapp_opted_out: true, whatsapp_marketing_consent: false, consent_updated_at: new Date().toISOString() })
+        .ilike('phone', `%${digits}`);
+    }
+    await sendRendered(conversation.id, phone, {
+      kind: 'text',
+      bodyText: 'You have been opted out of promotional WhatsApp messages from Saint Roman. Transactional order updates may still be sent if you place an order.',
+    });
+    return;
+  }
   if (input === null) {
     // Unsupported message type mid-flow (image/audio/document) — acknowledge without advancing
     // state; the raw message is still logged above for whoever reads the transcript later.

@@ -23,7 +23,18 @@ import { useApiResource } from '@/hooks/useSupabase'
 import { apiFetch } from '@/lib/api'
 import { toast } from 'sonner'
 
-const ROLES = ['admin', 'manager', 'warehouse', 'marketing', 'finance', 'support', 'vendor'] as const
+const ROLES = [
+  'super_admin',
+  'admin',
+  'manager',
+  'catalogue',
+  'warehouse',
+  'marketing',
+  'finance',
+  'support',
+  'analyst',
+  'vendor',
+] as const
 type Role = (typeof ROLES)[number]
 
 interface Member {
@@ -34,7 +45,7 @@ interface Member {
 }
 
 export function TeamPage() {
-  const { data, loading, error, refetch } = useApiResource<{ members: Member[] }>('/team')
+  const { data, loading, error, status, refetch } = useApiResource<{ members: Member[] }>('/team')
 
   const [open, setOpen] = useState(false)
   const [email, setEmail] = useState('')
@@ -42,6 +53,7 @@ export function TeamPage() {
   const [role, setRole] = useState<Role>('manager')
   const [saving, setSaving] = useState(false)
   const [tempPassword, setTempPassword] = useState<string | null>(null)
+  const [inviteEmailSent, setInviteEmailSent] = useState(false)
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -52,6 +64,7 @@ export function TeamPage() {
         body: JSON.stringify({ email, full_name: fullName || null, role }),
       })
       setTempPassword(result.temp_password)
+      setInviteEmailSent(Boolean(result.invite_email_sent))
       toast.success('Team member created')
       refetch()
     } catch (err) {
@@ -64,7 +77,7 @@ export function TeamPage() {
   async function updateRole(member: Member, newRole: Role) {
     try {
       await apiFetch(`/team/${member.id}`, { method: 'PUT', body: JSON.stringify({ role: newRole }) })
-      toast.success(`${member.email} is now ${newRole}`)
+      toast.success(`${member.email ?? 'Member'} is now ${newRole}`)
       refetch()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update role')
@@ -78,6 +91,7 @@ export function TeamPage() {
       setFullName('')
       setRole('manager')
       setTempPassword(null)
+      setInviteEmailSent(false)
     }
   }
 
@@ -86,7 +100,7 @@ export function TeamPage() {
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Team</h1>
         <Dialog open={open} onOpenChange={handleOpenChange}>
-          <DialogTrigger render={<Button>New team member</Button>} />
+          <DialogTrigger render={<Button disabled={status === 403}>New team member</Button>} />
           <DialogContent>
             <DialogHeader>
               <DialogTitle>New team member</DialogTitle>
@@ -94,8 +108,9 @@ export function TeamPage() {
             {tempPassword ? (
               <div className="flex flex-col gap-3">
                 <p className="text-sm">
-                  Account created. There's no email invite system configured, so share this temporary password
-                  with them directly — it won't be shown again.
+                  {inviteEmailSent
+                    ? 'Account created and invite email sent. Share this temporary password securely — it will not be shown again:'
+                    : 'Account created. Share this temporary password securely — it will not be shown again:'}
                 </p>
                 <code className="rounded-md bg-muted p-2 text-sm">{tempPassword}</code>
                 <Button onClick={() => handleOpenChange(false)}>Done</Button>
@@ -136,8 +151,20 @@ export function TeamPage() {
         </Dialog>
       </div>
 
-      {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
-      {error && <p className="text-sm text-destructive">Couldn't load team — admin role required.</p>}
+      {loading && <p className="text-sm text-muted-foreground">Loading team members…</p>}
+      {!loading && error && status === 403 && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+          Permission denied — an Admin or Super Admin role is required to view or manage team members.
+        </div>
+      )}
+      {!loading && error && status !== 403 && (
+        <div className="flex items-center justify-between rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+          <span>Couldn&apos;t load team members: {error}</span>
+          <Button variant="outline" size="sm" onClick={refetch}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {data && (
         <Table>

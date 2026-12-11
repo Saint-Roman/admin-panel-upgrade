@@ -20,6 +20,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApiResource } from '@/hooks/useSupabase'
 import { apiFetch } from '@/lib/api'
+import { formatCurrency } from '@/lib/currency'
 import { toast } from 'sonner'
 
 interface Coupon {
@@ -66,6 +67,7 @@ export function MarketingPage() {
   const { data: couponsData } = useApiResource<{ coupons: Coupon[] }>('/coupons')
 
   const [open, setOpen] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [channel, setChannel] = useState('google')
   const [spend, setSpend] = useState('')
@@ -75,6 +77,7 @@ export function MarketingPage() {
   const [saving, setSaving] = useState(false)
 
   function resetForm() {
+    setEditingId(null)
     setName('')
     setChannel('google')
     setSpend('')
@@ -83,22 +86,36 @@ export function MarketingPage() {
     setEndDate('')
   }
 
+  function handleEdit(c: Campaign) {
+    setEditingId(c.id)
+    setName(c.name)
+    setChannel(c.channel || 'google')
+    setSpend(String(c.spend ?? ''))
+    setCouponCode(c.coupon_code ?? '')
+    setStartDate(c.start_date ? c.start_date.slice(0, 10) : '')
+    setEndDate(c.end_date ? c.end_date.slice(0, 10) : '')
+    setOpen(true)
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setSaving(true)
     try {
-      await apiFetch('/marketing', {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          channel,
-          spend: Number(spend) || 0,
-          coupon_code: couponCode || null,
-          start_date: startDate || null,
-          end_date: endDate || null,
-        }),
-      })
-      toast.success('Campaign created')
+      const payload = {
+        name,
+        channel,
+        spend: Number(spend) || 0,
+        coupon_code: couponCode || null,
+        start_date: startDate || null,
+        end_date: endDate || null,
+      }
+      if (editingId) {
+        await apiFetch(`/marketing/${editingId}`, { method: 'PUT', body: JSON.stringify(payload) })
+        toast.success('Campaign updated')
+      } else {
+        await apiFetch('/marketing', { method: 'POST', body: JSON.stringify(payload) })
+        toast.success('Campaign created')
+      }
       setOpen(false)
       resetForm()
       refetch()
@@ -128,7 +145,7 @@ export function MarketingPage() {
           <DialogTrigger render={<Button>New campaign</Button>} />
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>New campaign</DialogTitle>
+              <DialogTitle>{editingId ? 'Edit campaign' : 'New campaign'}</DialogTitle>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
@@ -187,7 +204,7 @@ export function MarketingPage() {
               </div>
               <DialogFooter>
                 <Button type="submit" disabled={saving}>
-                  {saving ? 'Saving…' : 'Create'}
+                  {saving ? 'Saving…' : editingId ? 'Save changes' : 'Create'}
                 </Button>
               </DialogFooter>
             </form>
@@ -201,8 +218,8 @@ export function MarketingPage() {
       {data && (
         <>
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-            <StatCard label="Total spend" value={`₹${data.summary.total_spend}`} />
-            <StatCard label="Attributed revenue" value={`₹${data.summary.attributed_revenue}`} />
+            <StatCard label="Total spend" value={formatCurrency(data.summary.total_spend)} />
+            <StatCard label="Attributed revenue" value={formatCurrency(data.summary.attributed_revenue)} />
             <StatCard label="Attributed orders" value={String(data.summary.attributed_orders)} />
             <StatCard
               label="Overall ROAS"
@@ -229,11 +246,14 @@ export function MarketingPage() {
                   <TableCell className="font-medium">{c.name}</TableCell>
                   <TableCell className="capitalize text-muted-foreground">{c.channel}</TableCell>
                   <TableCell className="text-muted-foreground">{c.coupon_code ?? '—'}</TableCell>
-                  <TableCell>₹{c.spend}</TableCell>
-                  <TableCell>₹{c.attributed_revenue}</TableCell>
+                  <TableCell>{formatCurrency(Number(c.spend || 0))}</TableCell>
+                  <TableCell>{formatCurrency(Number(c.attributed_revenue || 0))}</TableCell>
                   <TableCell>{c.attributed_orders}</TableCell>
                   <TableCell>{c.roas != null ? `${c.roas}×` : '—'}</TableCell>
-                  <TableCell>
+                  <TableCell className="flex justify-end gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => handleEdit(c)}>
+                      Edit
+                    </Button>
                     <Button variant="ghost" size="sm" onClick={() => handleDelete(c.id, c.name)}>
                       Delete
                     </Button>

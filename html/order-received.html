@@ -584,6 +584,26 @@
 
     <!-- Live order data from server/routes/public.js GET /orders/:orderNumber -->
     <script src="js/route-params.js"></script>
+    <script>
+        // Pass confirmation token (from ?token=) and support localhost dev API transparently
+        (function () {
+            var origFetch = window.fetch;
+            var params = new URLSearchParams(window.location.search);
+            var token = params.get('token');
+            var isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+            window.fetch = function (input, init) {
+                if (typeof input === 'string' && input.indexOf('/api/public/orders/') !== -1) {
+                    if (isLocal) {
+                        input = input.replace('https://saint-roman-main.onrender.com', 'http://localhost:4000');
+                    }
+                    if (token && input.indexOf('token=') === -1) {
+                        input += (input.indexOf('?') === -1 ? '?' : '&') + 'token=' + encodeURIComponent(token);
+                    }
+                }
+                return origFetch.call(this, input, init);
+            };
+        })();
+    </script>
     <script src="js/order-received-dynamic.js"></script>
     <script src="js/newsletter.js"></script>
     <script src="js/store-contact.js"></script>

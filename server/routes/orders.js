@@ -2,21 +2,22 @@ import { Router } from 'express';
 import { supabaseAdmin } from '../config/supabase.js';
 import { requireAuth } from '../middleware/auth.js';
 import { logAudit } from '../lib/audit.js';
+import { safeReleaseStock, optionalPermission } from '../lib/razorpay.js';
 
 const router = Router();
 
 const STATUSES = [
-  'pending', 'processing', 'packed', 'ready_to_ship', 'shipped',
+  'pending', 'confirmed', 'processing', 'packed', 'ready_to_ship', 'shipped',
   'delivered', 'cancelled', 'returned', 'refund_initiated', 'refund_completed',
 ];
 
-// Valid next-states per current status — the admin's status dropdown only ever offers these, and
-// PUT/PATCH reject anything outside this map. Mirrored in admin/src/pages/OrdersPage.tsx
-// (NEXT_STATUSES) so the client can build the same dropdown options without a round trip; keep
-// both in sync by hand if this changes, there's no shared package between the two codebases.
+const PAYMENT_STATUSES = ['unpaid', 'pending', 'paid', 'failed', 'partially_refunded', 'refunded'];
+
+// Valid next-states per current status — mirrored in admin/src/pages/OrdersPage.tsx
 const NEXT_STATUSES = {
-  pending: ['packed', 'cancelled'],
-  processing: ['packed', 'cancelled'],
+  pending: ['confirmed', 'processing', 'packed', 'cancelled'],
+  confirmed: ['processing', 'packed', 'ready_to_ship', 'cancelled'],
+  processing: ['packed', 'ready_to_ship', 'cancelled'],
   packed: ['ready_to_ship', 'shipped', 'cancelled'],
   ready_to_ship: ['shipped', 'cancelled'],
   shipped: ['delivered', 'returned'],
@@ -27,19 +28,15 @@ const NEXT_STATUSES = {
   refund_completed: [],
 };
 
-// Fixed rupee threshold rather than a live "top 10% by total" percentile — a percentile shifts
-// under every admin's feet as new orders come in (what counted as "high value" this morning might
-// not by this afternoon), which makes it useless as a stable signal for ops staff. A fixed number
-// is what most real seller-ops tools actually use for this kind of flag. Tune here if the store's
-// typical order value changes.
 const HIGH_VALUE_THRESHOLD = 3000;
 
 const ORDER_SELECT = `
   id, order_number, status, customer_name, customer_email, customer_phone, shipping_address,
-  subtotal, shipping_fee, discount_amount, coupon_code, total, payment_method, payment_status,
+  subtotal, shipping_fee, tax_amount, discount_amount, coupon_code, total, payment_method, payment_status,
+  razorpay_order_id, razorpay_payment_id,
   tracking_number, courier, shipped_at, delivered_at, notes, created_at, updated_at,
-  order_items(id, product_name, variant_label, quantity, unit_price, line_total,
-    product_variants(products(image_url)))
+  order_items(id, variant_id, sku, hsn_code, gst_percent, gst_amount, product_name, variant_label, quantity, unit_price, line_total,
+    product_variants(sku, products(image_url, hsn_code, gst_percent)))
 `;
 
 function generateOrderNumber() {
@@ -48,42 +45,46 @@ function generateOrderNumber() {
   return `SR-${stamp}-${rand}`;
 }
 
-// Flattens the double-hop order_items -> product_variants -> products join into a plain
-// image_url per line item, and adds the two computed flags the ops console needs. Applied to
-// every order the list/detail endpoints return, so the client never has to compute this itself.
 function decorateOrder(row) {
   const now = Date.now();
   const hoursSinceCreated = (now - new Date(row.created_at).getTime()) / 3_600_000;
   const hoursSinceUpdated = (now - new Date(row.updated_at).getTime()) / 3_600_000;
 
-  // "Still pending >24h" or "packed but never shipped, and hasn't moved in >24h" — updated_at is
-  // the best available proxy for "time since it became packed" since there's no packed_at column
-  // (only shipped_at/delivered_at, phase11_orders_ops.sql — those two stages have a real one-way
-  // transition worth timestamping; earlier stages don't need their own column for this).
   const sla_breached =
-    (row.status === 'pending' && hoursSinceCreated > 24) ||
-    (row.status === 'packed' && !row.shipped_at && hoursSinceUpdated > 24);
+    ((row.status === 'pending' || row.status === 'confirmed') && hoursSinceCreated > 24) ||
+    ((row.status === 'packed' || row.status === 'ready_to_ship') && !row.shipped_at && hoursSinceUpdated > 24);
 
-  const order_items = (row.order_items || []).map((item) => ({
-    id: item.id,
-    product_name: item.product_name,
-    variant_label: item.variant_label,
-    quantity: item.quantity,
-    unit_price: item.unit_price,
-    line_total: item.line_total,
-    image_url: item.product_variants?.products?.image_url ?? null,
-  }));
+  const order_items = (row.order_items || []).map((item) => {
+    const gstPercent = Number(item.gst_percent ?? item.product_variants?.products?.gst_percent ?? 0);
+    const lineTotal = Number(item.line_total || 0);
+    const computedGst = item.gst_amount != null && Number(item.gst_amount) > 0
+      ? Number(item.gst_amount)
+      : (gstPercent > 0 ? Math.round((lineTotal * gstPercent / (100 + gstPercent)) * 100) / 100 : 0);
+    return {
+      id: item.id,
+      variant_id: item.variant_id ?? null,
+      sku: item.sku ?? item.product_variants?.sku ?? null,
+      hsn_code: item.hsn_code ?? item.product_variants?.products?.hsn_code ?? null,
+      gst_percent: gstPercent,
+      gst_amount: computedGst,
+      product_name: item.product_name,
+      variant_label: item.variant_label,
+      quantity: item.quantity,
+      unit_price: Number(item.unit_price || 0),
+      line_total: lineTotal,
+      image_url: item.product_variants?.products?.image_url ?? null,
+    };
+  });
 
   return {
     ...row,
+    tax_amount: Number(row.tax_amount ?? order_items.reduce((s, i) => s + i.gst_amount, 0)),
     order_items,
     sla_breached,
     high_value: Number(row.total) >= HIGH_VALUE_THRESHOLD,
   };
 }
 
-// Applies every filter except `status` (used separately so tab counts can respect search/date/etc
-// filters without being constrained by the active tab itself) and pagination.
 function applyFilters(query, params) {
   const { date_from, date_to, payment_status, min_total, max_total, city, pincode, courier, search } = params;
 
@@ -92,9 +93,6 @@ function applyFilters(query, params) {
   if (payment_status) query = query.eq('payment_status', payment_status);
   if (min_total) query = query.gte('total', Number(min_total));
   if (max_total) query = query.lte('total', Number(max_total));
-  // shipping_address is jsonb ({ address, landmark, city, state, pincode, country } — see
-  // html/checkout.html); PostgREST supports the ->> text-extraction operator directly in a
-  // filter's column name.
   if (city) query = query.eq('shipping_address->>city', city);
   if (pincode) query = query.eq('shipping_address->>pincode', pincode);
   if (courier) query = query.eq('courier', courier);
@@ -107,9 +105,8 @@ function applyFilters(query, params) {
   return query;
 }
 
-// Declared before /:id so literal sub-paths (couriers, bulk) don't get swallowed by the :id param
-// route below — same convention as the /barcode/:code route in server/routes/products.js.
-router.get('/couriers', requireAuth, async (req, res) => {
+// Declared before /:id so literal sub-paths don't get swallowed by :id
+router.get('/couriers', requireAuth, optionalPermission('orders.view'), async (req, res) => {
   const { data, error } = await supabaseAdmin.from('orders').select('courier').not('courier', 'is', null);
   if (error) return res.status(500).json({ error: error.message });
 
@@ -117,11 +114,49 @@ router.get('/couriers', requireAuth, async (req, res) => {
   res.json({ couriers });
 });
 
-// Bulk status update — validates every order's current status against NEXT_STATUSES individually
-// (a mixed selection can be at different stages) rather than rejecting the whole batch over one
-// invalid transition, so the client can optimistically apply the ones that succeeded and toast
-// the ones that didn't.
-router.patch('/bulk', requireAuth, async (req, res) => {
+// Dedicated export endpoint without the 200-row cap — fetches in 1,000-row PostgREST pages up to 10,000 rows.
+router.get('/export', requireAuth, optionalPermission('orders.view'), async (req, res) => {
+  const {
+    status, date_from, date_to, payment_status, min_total, max_total,
+    city, pincode, courier, search,
+  } = req.query;
+
+  const filterParams = { date_from, date_to, payment_status, min_total, max_total, city, pincode, courier, search };
+  const MAX_EXPORT = 10000;
+  const CHUNK_SIZE = 1000;
+  const allRows = [];
+
+  for (let offset = 0; offset < MAX_EXPORT; offset += CHUNK_SIZE) {
+    let query = applyFilters(
+      supabaseAdmin.from('orders').select(ORDER_SELECT),
+      filterParams
+    );
+    if (status) query = query.eq('status', status);
+    query = query.order('created_at', { ascending: false }).range(offset, offset + CHUNK_SIZE - 1);
+
+    const { data, error } = await query;
+    if (error) return res.status(500).json({ error: error.message });
+    if (!data || data.length === 0) break;
+    allRows.push(...data);
+    if (data.length < CHUNK_SIZE) break;
+  }
+
+  logAudit({
+    actorEmail: req.user.email,
+    action: 'orders_export',
+    entityType: 'order',
+    entityId: null,
+    details: { count: allRows.length, filters: { status, date_from, date_to, payment_status, courier } },
+  });
+
+  res.json({
+    orders: allRows.map(decorateOrder),
+    total: allRows.length,
+  });
+});
+
+// Bulk status update — restores stock once per cancelled order
+router.patch('/bulk', requireAuth, optionalPermission('orders.edit'), async (req, res) => {
   const { ids, status } = req.body;
 
   if (!Array.isArray(ids) || ids.length === 0) {
@@ -133,7 +168,7 @@ router.patch('/bulk', requireAuth, async (req, res) => {
 
   const { data: currentRows, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_number, status')
+    .select('id, order_number, status, order_items(variant_id, quantity)')
     .in('id', ids);
   if (fetchError) return res.status(500).json({ error: fetchError.message });
 
@@ -161,13 +196,23 @@ router.patch('/bulk', requireAuth, async (req, res) => {
       continue;
     }
 
+    if (status === 'cancelled' && row.status !== 'cancelled') {
+      await safeReleaseStock(row.order_items || [], row.id, 'bulk_order_cancelled');
+    }
+
     updated.push(row.id);
     logAudit({
       actorEmail: req.user.email,
       action: 'status_change',
       entityType: 'order',
       entityId: row.id,
-      details: { order_number: row.order_number, old_status: row.status, new_status: status, bulk: true },
+      details: {
+        order_number: row.order_number,
+        old_status: row.status,
+        new_status: status,
+        bulk: true,
+        source: 'manual',
+      },
     });
   }
 
@@ -177,7 +222,7 @@ router.patch('/bulk', requireAuth, async (req, res) => {
   res.json({ updated, failed });
 });
 
-router.get('/', requireAuth, async (req, res) => {
+router.get('/', requireAuth, optionalPermission('orders.view'), async (req, res) => {
   const {
     status, date_from, date_to, payment_status, min_total, max_total,
     city, pincode, courier, search, limit, offset,
@@ -187,14 +232,12 @@ router.get('/', requireAuth, async (req, res) => {
   const pageLimit = Math.min(Number(limit) || 25, 200);
   const pageOffset = Math.max(Number(offset) || 0, 0);
 
-  // Tab counts, computed off the SAME filters (minus status) as the page query, so counts reflect
-  // "how many pending orders match the current search/date/etc filters" — matches how Flipkart/
-  // Myntra seller-hub tab counts behave, not a global unfiltered count.
   const countsQuery = applyFilters(supabaseAdmin.from('orders').select('status'), filterParams);
   const { data: countsRows, error: countsError } = await countsQuery;
   if (countsError) return res.status(500).json({ error: countsError.message });
 
   const counts = { all: countsRows.length };
+  for (const s of STATUSES) counts[s] = 0;
   for (const row of countsRows) counts[row.status] = (counts[row.status] || 0) + 1;
 
   let query = applyFilters(
@@ -216,7 +259,7 @@ router.get('/', requireAuth, async (req, res) => {
   });
 });
 
-router.get('/:id', requireAuth, async (req, res) => {
+router.get('/:id', requireAuth, optionalPermission('orders.view'), async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select(ORDER_SELECT)
@@ -225,24 +268,18 @@ router.get('/:id', requireAuth, async (req, res) => {
 
   if (error) return res.status(404).json({ error: error.message });
 
-  // Status timeline for the drawer — reuses audit_logs (server/lib/audit.js) rather than a new
-  // table, since PUT/PATCH already write a status_change row here on every real transition
-  // (Module 24, phase5_audit_logs.sql).
   const { data: timeline } = await supabaseAdmin
     .from('audit_logs')
-    .select('id, actor_email, details, created_at')
+    .select('id, actor_email, action, details, created_at')
     .eq('entity_type', 'order')
     .eq('entity_id', req.params.id)
-    .eq('action', 'status_change')
+    .in('action', ['status_change', 'payment_status_change', 'status_override'])
     .order('created_at', { ascending: true });
 
   res.json({ order: decorateOrder(data), timeline: timeline || [] });
 });
 
-// Creates an order and its line items, and decrements stock for each variant sold.
-// Admin-entered (phone/manual) orders — the public storefront checkout is server/routes/public.js
-// POST /orders, a separate guest-facing endpoint.
-router.post('/', requireAuth, async (req, res) => {
+router.post('/', requireAuth, optionalPermission('orders.edit'), async (req, res) => {
   const { customer_id, customer_name, customer_email, customer_phone, shipping_address, shipping_fee, notes, items } = req.body;
 
   if (!customer_name || !Array.isArray(items) || items.length === 0) {
@@ -284,8 +321,6 @@ router.post('/', requireAuth, async (req, res) => {
   const { error: itemsError } = await supabaseAdmin.from('order_items').insert(rows);
   if (itemsError) return res.status(400).json({ error: itemsError.message });
 
-  // Best-effort stock decrement per line item — not wrapped in a DB transaction (no RPC for this
-  // path), so a mid-loop failure can leave stock partially decremented for this order.
   for (const item of items) {
     if (!item.variant_id) continue;
     const { data: variant } = await supabaseAdmin
@@ -303,19 +338,34 @@ router.post('/', requireAuth, async (req, res) => {
   res.status(201).json({ order });
 });
 
-router.put('/:id', requireAuth, async (req, res) => {
-  const { status, tracking_number, courier, notes, payment_status } = req.body;
+router.put('/:id', requireAuth, optionalPermission('orders.edit'), async (req, res) => {
+  const { status, tracking_number, courier, notes, payment_status, override, override_reason } = req.body;
 
   if (status && !STATUSES.includes(status)) {
     return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}` });
   }
+  if (payment_status && !PAYMENT_STATUSES.includes(payment_status)) {
+    return res.status(400).json({ error: `payment_status must be one of: ${PAYMENT_STATUSES.join(', ')}` });
+  }
 
-  const { data: before } = await supabaseAdmin.from('orders').select('status, order_number').eq('id', req.params.id).single();
+  const { data: before, error: beforeErr } = await supabaseAdmin
+    .from('orders')
+    .select('id, status, payment_status, order_number, order_items(variant_id, quantity)')
+    .eq('id', req.params.id)
+    .single();
 
-  if (status !== undefined && before && status !== before.status) {
+  if (beforeErr || !before) return res.status(404).json({ error: 'Order not found' });
+
+  const isStatusChanging = status !== undefined && status !== before.status;
+  if (isStatusChanging) {
     const allowed = NEXT_STATUSES[before.status] || [];
     if (!allowed.includes(status)) {
-      return res.status(400).json({ error: `Cannot move from "${before.status}" to "${status}"` });
+      if (!override) {
+        return res.status(400).json({ error: `Cannot move from "${before.status}" to "${status}". Use Manual Override with a reason if authorized.` });
+      }
+      if (!override_reason || !String(override_reason).trim()) {
+        return res.status(400).json({ error: 'A mandatory reason is required for manual status overrides' });
+      }
     }
   }
 
@@ -325,9 +375,6 @@ router.put('/:id', requireAuth, async (req, res) => {
   if (courier !== undefined) patch.courier = courier;
   if (notes !== undefined) patch.notes = notes;
   if (payment_status !== undefined) patch.payment_status = payment_status;
-  // Set automatically on the real transition rather than trusted from the client — these back
-  // the SLA calculation in decorateOrder(), so they need to reflect when the status actually
-  // changed, not whenever someone happens to PUT a timestamp.
   if (status === 'shipped') patch.shipped_at = new Date().toISOString();
   if (status === 'delivered') patch.delivered_at = new Date().toISOString();
 
@@ -340,13 +387,40 @@ router.put('/:id', requireAuth, async (req, res) => {
 
   if (error) return res.status(400).json({ error: error.message });
 
-  if (status !== undefined && before && before.status !== status) {
+  // Restore reserved/on-hand stock once when cancelling an order
+  if (isStatusChanging && status === 'cancelled' && before.status !== 'cancelled') {
+    await safeReleaseStock(before.order_items || [], before.id, override_reason || 'order_cancelled');
+  }
+
+  if (isStatusChanging) {
     logAudit({
       actorEmail: req.user.email,
-      action: 'status_change',
+      action: override ? 'status_override' : 'status_change',
       entityType: 'order',
       entityId: req.params.id,
-      details: { order_number: before.order_number, old_status: before.status, new_status: status },
+      details: {
+        order_number: before.order_number,
+        old_status: before.status,
+        new_status: status,
+        override: Boolean(override),
+        reason: override_reason ? String(override_reason).trim() : null,
+        source: 'manual',
+      },
+    });
+  }
+
+  if (payment_status !== undefined && payment_status !== before.payment_status) {
+    logAudit({
+      actorEmail: req.user.email,
+      action: 'payment_status_change',
+      entityType: 'order',
+      entityId: req.params.id,
+      details: {
+        order_number: before.order_number,
+        old_payment_status: before.payment_status,
+        new_payment_status: payment_status,
+        source: 'manual',
+      },
     });
   }
 

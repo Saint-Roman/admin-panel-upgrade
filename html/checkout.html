@@ -285,29 +285,39 @@
                                                 style="display:none;">
                                                 <p>Discount <span id="checkout-discount">-₹0</span></p>
                                             </div>
+                                            <div class="all-product-total" id="checkout-shipping-row">
+                                                <p>Shipping <span id="checkout-shipping">Free</span></p>
+                                            </div>
+                                            <div class="all-product-total" id="checkout-tax-row" style="display:none;">
+                                                <p>Incl. GST <span id="checkout-tax">₹0</span></p>
+                                            </div>
                                             <div class="all-product-total">
                                                 <p>Total <span id="checkout-total">₹0</span></p>
                                             </div>
                                         </div>
                                         <!-- All Product Total List End -->
 
-                                        <!-- server/routes/public.js POST /orders never sets
-                                             shipping_fee, and total = subtotal - discount, so
-                                             delivery is free at every order value. -->
                                         <div class="order-summary-shipment-info">
-                                            <p>Free delivery on every order.</p>
+                                            <p id="checkout-shipping-note">Shipping calculated from active rate rules.</p>
                                         </div>
 
                                         <!-- Order Payment Info Start -->
                                         <div class="order-payment-info">
+                                            <div class="order-payment-info-item" id="razorpay-payment-option" style="display:none; margin-bottom: 12px;">
+                                                <span>
+                                                    <input type="radio" id="pay_razorpay" name="payment"
+                                                        value="razorpay">
+                                                    <label for="pay_razorpay">Pay Online (UPI, Cards, NetBanking — Razorpay)</label>
+                                                </span>
+                                                <p>Instant secure checkout powered by Razorpay.</p>
+                                            </div>
                                             <div class="order-payment-info-item">
                                                 <span>
                                                     <input type="radio" id="cash_on_delivery" name="payment"
-                                                        value="cash_on_delivery" checked disabled>
+                                                        value="cod" checked>
                                                     <label for="cash_on_delivery">Cash on delivery</label>
                                                 </span>
-                                                <p>Only payment method available right now — pay the courier when your
-                                                    order arrives.</p>
+                                                <p>Pay the courier when your order arrives.</p>
                                             </div>
                                         </div>
                                         <!-- Order Payment Info End -->
@@ -388,40 +398,86 @@
     <!-- Supabase + auth — checkout now requires a logged-in customer (SaintRomanAuth.requireLogin() below) -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
     <script src="js/auth.js"></script>
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 
-    <!-- Live checkout — renders the cart, submits the real order to server/routes/public.js POST /orders -->
+    <!-- Live checkout — supports Razorpay Online Payment & COD with server-authoritative pricing -->
     <script>
         (async function () {
             var session = await SaintRomanAuth.requireLogin();
             if (!session) return;
 
-            var API_BASE = 'https://saint-roman-main.onrender.com/api/public';
+            var isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+            var API_ROOT = isLocal ? 'http://localhost:4000/api' : 'https://saint-roman-main.onrender.com/api';
+            var API_BASE = API_ROOT + '/public';
+            var PAYMENTS_BASE = API_ROOT + '/payments';
+
             var itemsContainer = document.getElementById('live-order-items');
             var subtotalEl = document.getElementById('checkout-subtotal');
             var discountRow = document.getElementById('checkout-discount-row');
             var discountEl = document.getElementById('checkout-discount');
+            var shippingEl = document.getElementById('checkout-shipping');
+            var shippingNoteEl = document.getElementById('checkout-shipping-note');
+            var taxRow = document.getElementById('checkout-tax-row');
+            var taxEl = document.getElementById('checkout-tax');
             var totalEl = document.getElementById('checkout-total');
             var placeOrderBtn = document.getElementById('place-order-btn');
             var msgEl = document.getElementById('msgSubmit');
             var couponInput = document.getElementById('coupon-code-input');
             var couponMsgEl = document.getElementById('coupon-message');
+            var razorpayOptionEl = document.getElementById('razorpay-payment-option');
+            var razorpayRadio = document.getElementById('pay_razorpay');
+            var codRadio = document.getElementById('cash_on_delivery');
 
             var appliedCoupon = null; // { code, discount }
+            var razorpayConfig = { configured: false, key_id: null };
+            var serverQuote = null;
 
-            // Escapes quotes as well as angle brackets: these values land inside attributes
-            // (src), where a bare quote would break out of the attribute.
             function esc(value) {
                 return String(value == null ? '' : value)
                     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
                     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
             }
 
+            async function refreshQuote() {
+                var items = EllroaCart.get();
+                if (!items.length) {
+                    serverQuote = null;
+                    renderSummary();
+                    return;
+                }
+                try {
+                    var res = await fetch(API_BASE + '/checkout/quote', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            coupon_code: appliedCoupon ? appliedCoupon.code : null,
+                            items: items.map(function (i) { return { variant_id: i.variantId, quantity: i.quantity }; }),
+                        }),
+                    });
+                    if (res.ok) serverQuote = await res.json();
+                } catch (e) {
+                    serverQuote = null;
+                }
+                renderSummary();
+            }
+
+            // Detect whether Razorpay is configured on the server
+            fetch(PAYMENTS_BASE + '/config')
+                .then(function (r) { return r.ok ? r.json() : { configured: false }; })
+                .then(function (cfg) {
+                    razorpayConfig = cfg || { configured: false };
+                    if (razorpayConfig.configured && razorpayOptionEl && razorpayRadio) {
+                        razorpayOptionEl.style.display = '';
+                        razorpayRadio.checked = true;
+                        if (codRadio) codRadio.checked = false;
+                    }
+                })
+                .catch(function () { /* keep COD as fallback */ });
+
             function renderSummary() {
                 var items = EllroaCart.get();
                 itemsContainer.innerHTML = items.map(function (item) {
                     var subtotal = item.price * item.quantity;
-                    // Was hardcoded to product-image-1.png, so every line in the order summary
-                    // showed the same garment whatever the shopper had actually added.
                     var image = item.imageUrl || 'images/product-image-1.png';
                     return (
                         '<div class="product-total-item">' +
@@ -434,8 +490,12 @@
                     );
                 }).join('');
 
-                var subtotal = EllroaCart.subtotal();
-                var discount = appliedCoupon ? appliedCoupon.discount : 0;
+                var subtotal = serverQuote ? serverQuote.subtotal : EllroaCart.subtotal();
+                var discount = serverQuote ? serverQuote.discount_amount : (appliedCoupon ? appliedCoupon.discount : 0);
+                var shippingFee = serverQuote ? serverQuote.shipping_fee : 0;
+                var taxAmount = serverQuote ? serverQuote.tax_amount : 0;
+                var total = serverQuote ? serverQuote.total : Math.max(0, subtotal - discount + shippingFee);
+
                 subtotalEl.textContent = EllroaCurrency.format(subtotal);
                 if (discount > 0) {
                     discountRow.style.display = '';
@@ -443,13 +503,36 @@
                 } else {
                     discountRow.style.display = 'none';
                 }
-                totalEl.textContent = EllroaCurrency.format(Math.max(0, subtotal - discount));
+                if (shippingEl) {
+                    shippingEl.textContent = shippingFee > 0 ? EllroaCurrency.format(shippingFee) : 'Free';
+                }
+                if (shippingNoteEl) {
+                    shippingNoteEl.textContent = shippingFee > 0
+                        ? 'Standard shipping fee applied based on order value.'
+                        : 'Free delivery on this order.';
+                }
+                if (taxRow && taxEl) {
+                    if (taxAmount > 0) {
+                        taxRow.style.display = '';
+                        taxEl.textContent = EllroaCurrency.format(taxAmount);
+                    } else {
+                        taxRow.style.display = 'none';
+                    }
+                }
+                totalEl.textContent = EllroaCurrency.format(total);
             }
 
             function showMessage(text, isError) {
                 msgEl.textContent = text;
                 msgEl.classList.remove('hidden');
                 msgEl.style.color = isError ? '#c0392b' : '';
+            }
+
+            function redirectToConfirmation(orderNumber, token) {
+                EllroaCart.clear();
+                var url = '/order-confirmation/' + encodeURIComponent(orderNumber);
+                if (token) url += '?token=' + encodeURIComponent(token);
+                window.location.href = url;
             }
 
             document.getElementById('apply-coupon-btn').addEventListener('click', function () {
@@ -473,7 +556,7 @@
                             couponMsgEl.textContent = data.message || 'Invalid coupon';
                             couponMsgEl.style.color = '#c0392b';
                         }
-                        renderSummary();
+                        refreshQuote();
                     })
                     .catch(function () {
                         couponMsgEl.style.display = '';
@@ -482,7 +565,7 @@
                     });
             });
 
-            placeOrderBtn.addEventListener('click', function (e) {
+            placeOrderBtn.addEventListener('click', async function (e) {
                 e.preventDefault();
 
                 var items = EllroaCart.get();
@@ -501,58 +584,107 @@
 
                 var fname = val('fname');
                 var lname = val('lname');
-                var address = val('address');
-                var landmark = val('landmark');
-                var city = val('city');
-                var state = val('state');
-                var pincode = val('pincode');
-                var country = val('country') || 'India';
-                var phone = val('phone');
-                var email = val('email');
-                var notes = val('notes');
-
-                placeOrderBtn.textContent = 'Placing order…';
-
-                fetch(API_BASE + '/orders', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': 'Bearer ' + session.access_token,
+                var payload = {
+                    customer_name: (fname + ' ' + lname).trim(),
+                    customer_email: val('email'),
+                    customer_phone: val('phone'),
+                    shipping_address: {
+                        address: val('address'),
+                        landmark: val('landmark') || null,
+                        city: val('city'),
+                        state: val('state'),
+                        pincode: val('pincode'),
+                        country: val('country') || 'India',
                     },
-                    body: JSON.stringify({
-                        customer_name: fname + ' ' + lname,
-                        customer_email: email,
-                        customer_phone: phone,
-                        shipping_address: {
-                            address: address,
-                            landmark: landmark || null,
-                            city: city,
-                            state: state,
-                            pincode: pincode,
-                            country: country,
-                        },
-                        notes: notes,
-                        coupon_code: appliedCoupon ? appliedCoupon.code : null,
-                        items: items.map(function (item) {
-                            return { variant_id: item.variantId, quantity: item.quantity };
-                        }),
+                    notes: val('notes'),
+                    coupon_code: appliedCoupon ? appliedCoupon.code : null,
+                    items: items.map(function (item) {
+                        return { variant_id: item.variantId, quantity: item.quantity };
                     }),
-                })
-                    .then(function (res) {
-                        return res.json().then(function (data) {
-                            if (!res.ok) throw new Error(data.error || 'Could not place order');
-                            return data;
+                };
+
+                var selectedPayment = (document.querySelector('input[name="payment"]:checked') || {}).value || 'cod';
+                placeOrderBtn.textContent = selectedPayment === 'razorpay' ? 'Opening payment…' : 'Placing order…';
+
+                try {
+                    if (selectedPayment === 'razorpay' && razorpayConfig.configured && typeof window.Razorpay === 'function') {
+                        var createRes = await fetch(PAYMENTS_BASE + '/create-order', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Authorization': 'Bearer ' + session.access_token,
+                            },
+                            body: JSON.stringify(payload),
                         });
-                    })
-                    .then(function (data) {
-                        EllroaCart.clear();
-                        window.location.href = '/order-confirmation/' + encodeURIComponent(data.order.order_number);
-                    })
-                    .catch(function (err) {
-                        placeOrderBtn.textContent = 'Place Order';
-                        showMessage(err.message, true);
+                        var createData = await createRes.json();
+                        if (!createRes.ok) throw new Error(createData.error || 'Could not start online payment');
+
+                        var rzp = new window.Razorpay({
+                            key: createData.key_id,
+                            amount: createData.razorpay_order.amount,
+                            currency: createData.razorpay_order.currency || 'INR',
+                            name: 'Saint Roman',
+                            description: 'Order ' + createData.order.order_number,
+                            order_id: createData.razorpay_order.id,
+                            prefill: {
+                                name: payload.customer_name,
+                                email: payload.customer_email,
+                                contact: payload.customer_phone,
+                            },
+                            handler: async function (response) {
+                                placeOrderBtn.textContent = 'Verifying payment…';
+                                try {
+                                    var verifyRes = await fetch(PAYMENTS_BASE + '/verify', {
+                                        method: 'POST',
+                                        headers: {
+                                            'Content-Type': 'application/json',
+                                            'Authorization': 'Bearer ' + session.access_token,
+                                        },
+                                        body: JSON.stringify(response),
+                                    });
+                                    var verifyData = await verifyRes.json();
+                                    if (!verifyRes.ok) throw new Error(verifyData.error || 'Payment verification failed');
+                                    redirectToConfirmation(verifyData.order.order_number, verifyData.order.confirmation_token || createData.confirmation_token);
+                                } catch (vErr) {
+                                    placeOrderBtn.textContent = 'Place Order';
+                                    showMessage('Payment received — verification pending (' + vErr.message + '). Check My Orders shortly.', true);
+                                }
+                            },
+                            modal: {
+                                ondismiss: function () {
+                                    placeOrderBtn.textContent = 'Place Order';
+                                    showMessage('Payment window closed. Your order is saved as pending — you can retry or choose Cash on Delivery.', true);
+                                },
+                            },
+                        });
+                        rzp.on('payment.failed', function (resp) {
+                            placeOrderBtn.textContent = 'Place Order';
+                            var reason = (resp && resp.error && resp.error.description) || 'Payment failed';
+                            showMessage('Payment failed: ' + reason, true);
+                        });
+                        rzp.open();
+                        return;
+                    }
+
+                    // Cash on Delivery path
+                    var res = await fetch(API_BASE + '/orders', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': 'Bearer ' + session.access_token,
+                        },
+                        body: JSON.stringify(payload),
                     });
+                    var data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Could not place order');
+                    redirectToConfirmation(data.order.order_number, data.confirmation_token);
+                } catch (err) {
+                    placeOrderBtn.textContent = 'Place Order';
+                    showMessage(err.message || 'Could not place order', true);
+                }
             });
+
+            refreshQuote();
 
             // The address book page tells the shopper "the following addresses will be used on
             // the checkout page by default" — until now nothing read them. Prefill from the

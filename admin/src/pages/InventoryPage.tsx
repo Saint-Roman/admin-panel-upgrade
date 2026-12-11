@@ -331,7 +331,8 @@ export function InventoryPage() {
   // Quick stock edit state (inline per row)
   const [quickEditId, setQuickEditId] = useState<string | null>(null)
   const [quickNewStock, setQuickNewStock] = useState('')
-  const [quickReason, setQuickReason] = useState('')
+  const [quickReason, setQuickReason] = useState('manual_adjustment')
+  const [quickNote, setQuickNote] = useState('')
   const [quickSaving, setQuickSaving] = useState(false)
 
   // Adjust dialog
@@ -381,13 +382,15 @@ export function InventoryPage() {
   function openQuickEdit(variant: Variant) {
     setQuickEditId(variant.id)
     setQuickNewStock(String(variant.stock_quantity))
-    setQuickReason('')
+    setQuickReason('manual_adjustment')
+    setQuickNote('')
   }
 
   function closeQuickEdit() {
     setQuickEditId(null)
     setQuickNewStock('')
-    setQuickReason('')
+    setQuickReason('manual_adjustment')
+    setQuickNote('')
   }
 
   async function handleQuickSave(variant: Variant) {
@@ -403,7 +406,11 @@ export function InventoryPage() {
       return
     }
     if (!quickReason) {
-      toast.error('Please select a reason for this stock change')
+      toast.error('Please select a reason category for this stock change')
+      return
+    }
+    if (!quickNote.trim()) {
+      toast.error('Please enter a reason for this stock change')
       return
     }
 
@@ -415,7 +422,7 @@ export function InventoryPage() {
           variant_id: variant.id,
           change_quantity: delta,
           reason: quickReason,
-          note: `Quick stock edit (${variant.stock_quantity} → ${nextVal})`,
+          note: quickNote.trim(),
         }),
       })
       toast.success(`Stock updated (${variant.stock_quantity} → ${nextVal})`)
@@ -680,17 +687,24 @@ export function InventoryPage() {
                           {quickNewStock !== '' && Number.isFinite(Number(quickNewStock)) && (
                             <span className="text-[11px] text-muted-foreground">
                               {(() => {
-                                const delta = Number(quickNewStock) - variant.stock_quantity
-                                const nextAvail = Math.max(0, variant.available + delta)
+                                const nextStock = Number(quickNewStock)
+                                const delta = nextStock - variant.stock_quantity
+                                const nextAvail = Math.max(
+                                  0,
+                                  nextStock -
+                                    variant.reserved_quantity -
+                                    (variant.damaged_quantity ?? 0) -
+                                    (variant.quarantined_quantity ?? 0)
+                                )
                                 return `${delta >= 0 ? `+${delta}` : delta} · ATS ${nextAvail}`
                               })()}
                             </span>
                           )}
                         </div>
-                        <Select value={quickReason} onValueChange={(v) => setQuickReason(v ?? '')}>
+                        <Select value={quickReason} onValueChange={(v) => setQuickReason(v ?? 'manual_adjustment')}>
                           <SelectTrigger className="h-7 w-full text-xs">
-                            <SelectValue placeholder="Reason (required) *">
-                              {(val: string) => (val ? reasonLabel(val) : 'Reason (required) *')}
+                            <SelectValue placeholder="Reason category">
+                              {(val: string) => (val ? reasonLabel(val) : 'Reason category')}
                             </SelectValue>
                           </SelectTrigger>
                           <SelectContent>
@@ -701,6 +715,21 @@ export function InventoryPage() {
                             ))}
                           </SelectContent>
                         </Select>
+                        <Input
+                          placeholder="Reason (required) *"
+                          value={quickNote}
+                          onChange={(e) => setQuickNote(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              handleQuickSave(variant)
+                            } else if (e.key === 'Escape') {
+                              closeQuickEdit()
+                            }
+                          }}
+                          className="h-7 text-xs"
+                          aria-label="Reason for stock change"
+                        />
                         <div className="flex items-center gap-1">
                           <Button
                             type="button"

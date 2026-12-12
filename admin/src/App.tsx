@@ -32,6 +32,7 @@ import { MediaPage } from '@/pages/MediaPage'
 import { ReturnsPage } from '@/pages/ReturnsPage'
 import { FinancePage } from '@/pages/FinancePage'
 import { AbandonedCartsPage } from '@/pages/AbandonedCartsPage'
+import { CommunicationsPage } from '@/pages/CommunicationsPage'
 
 function App() {
   return (
@@ -67,6 +68,7 @@ function App() {
               <Route path="/media" element={<MediaPage />} />
               <Route path="/returns" element={<ReturnsPage />} />
               <Route path="/abandoned-carts" element={<AbandonedCartsPage />} />
+              <Route path="/communications" element={<CommunicationsPage />} />
               <Route path="/finance" element={<FinancePage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>

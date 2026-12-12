@@ -55,8 +55,48 @@ function normalizePhoneDigits(phone) {
 router.get('/', requireAuth, requirePermission('customers.view'), async (req, res) => {
   try {
     const maskPii = !hasPermission(req.user, 'customers.view_pii');
-    const customers = await loadCustomersWithStats({ maskPii });
-    res.json({ customers, pii_masked: maskPii });
+    let customers = await loadCustomersWithStats({ maskPii });
+
+    const { search, status, sort = 'newest', page, limit } = req.query;
+
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      customers = customers.filter(
+        (c) =>
+          c.id.toLowerCase().includes(q) ||
+          (c.name || '').toLowerCase().includes(q) ||
+          (c.email || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q)
+      );
+    }
+    if (status === 'active' || status === 'inactive') {
+      customers = customers.filter((c) => c.status === status);
+    }
+
+    if (sort === 'orders') {
+      customers = customers.slice().sort((a, b) => b.order_count - a.order_count);
+    } else if (sort === 'spend') {
+      customers = customers.slice().sort((a, b) => b.net_spend - a.net_spend);
+    } else {
+      customers = customers.slice().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    }
+
+    const total = customers.length;
+    if (page || limit) {
+      const pageNum = Math.max(1, Number(page) || 1);
+      const pageLimit = Math.min(100, Math.max(1, Number(limit) || 20));
+      const paged = customers.slice((pageNum - 1) * pageLimit, pageNum * pageLimit);
+      return res.json({
+        customers: paged,
+        total,
+        page: pageNum,
+        limit: pageLimit,
+        total_pages: Math.max(1, Math.ceil(total / pageLimit)),
+        pii_masked: maskPii,
+      });
+    }
+
+    res.json({ customers, total, pii_masked: maskPii });
   } catch (err) {
     res.status(500).json({ error: err.message, code: 'DB_ERROR' });
   }
@@ -162,7 +202,7 @@ router.post('/merge', requireAuth, requirePermission('customers.edit'), validate
   res.json({ merged: true, target_id, removed_source_id: source_id });
 });
 
-// Unified Customer 360 profile
+// Unified Customer 360 & Purchase History (with line-level order_items grouped by Order ID)
 router.get('/:id/360', requireAuth, requirePermission('customers.view'), async (req, res) => {
   const maskPii = !hasPermission(req.user, 'customers.view_pii');
   const id = req.params.id;
@@ -171,10 +211,15 @@ router.get('/:id/360', requireAuth, requirePermission('customers.view'), async (
     supabaseAdmin.from('customers').select('*').eq('id', id).maybeSingle(),
     supabaseAdmin
       .from('orders')
-      .select('id, order_number, status, payment_status, payment_method, total, created_at')
+      .select(`
+        id, order_number, status, payment_status, payment_method, subtotal, discount_amount,
+        shipping_fee, total, created_at,
+        order_items(id, variant_id, product_name, variant_label, quantity, unit_price, line_total,
+          product_variants(product_id, sku))
+      `)
       .eq('customer_id', id)
       .order('created_at', { ascending: false })
-      .limit(50),
+      .limit(100),
     supabaseAdmin
       .from('support_tickets')
       .select('id, ticket_number, subject, status, priority, created_at')
@@ -186,13 +231,37 @@ router.get('/:id/360', requireAuth, requirePermission('customers.view'), async (
   if (error) return res.status(500).json({ error: error.message, code: 'DB_ERROR' });
   if (!customer) return res.status(404).json({ error: 'Customer not found', code: 'NOT_FOUND' });
 
+  const orderList = (orders ?? []).map((o) => ({
+    ...o,
+    items: (o.order_items ?? []).map((item) => ({
+      id: item.id,
+      order_id: o.id,
+      order_number: o.order_number,
+      order_date: o.created_at,
+      product_id: item.product_variants?.product_id || item.variant_id || item.id,
+      sku: item.product_variants?.sku || null,
+      product_name: item.product_name,
+      variant_label: item.variant_label,
+      unit_price: Number(item.unit_price || 0),
+      quantity: Number(item.quantity || 0),
+      line_total: Number(item.line_total ?? Number(item.unit_price || 0) * Number(item.quantity || 0)),
+    })),
+  }));
+
+  const orderIds = orderList.map((o) => o.id);
+  const { data: returns } =
+    orderIds.length > 0
+      ? await supabaseAdmin.from('returns').select('*').in('order_id', orderIds).order('created_at', { ascending: false })
+      : { data: [] };
+
   const safeCustomer = maskPii
     ? { ...customer, email: maskEmail(customer.email), phone: maskPhone(customer.phone) }
     : customer;
 
   res.json({
     customer: safeCustomer,
-    orders: orders ?? [],
+    orders: orderList,
+    returns: returns ?? [],
     tickets: tickets ?? [],
     pii_masked: maskPii,
   });

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { supabaseAdmin } from '../config/supabase.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { logAudit } from '../lib/audit.js';
 
 const router = Router();
@@ -35,11 +35,11 @@ const NEXT_STATUSES = {
 const HIGH_VALUE_THRESHOLD = 3000;
 
 const ORDER_SELECT = `
-  id, order_number, status, customer_name, customer_email, customer_phone, shipping_address,
+  id, order_number, status, customer_id, customer_name, customer_email, customer_phone, shipping_address,
   subtotal, shipping_fee, discount_amount, coupon_code, total, payment_method, payment_status,
   tracking_number, courier, shipped_at, delivered_at, notes, created_at, updated_at,
-  order_items(id, product_name, variant_label, quantity, unit_price, line_total,
-    product_variants(products(image_url)))
+  order_items(id, variant_id, product_name, variant_label, quantity, unit_price, line_total,
+    product_variants(product_id, products(image_url)))
 `;
 
 function generateOrderNumber() {
@@ -66,6 +66,7 @@ function decorateOrder(row) {
 
   const order_items = (row.order_items || []).map((item) => ({
     id: item.id,
+    product_id: item.product_variants?.product_id ?? item.variant_id ?? item.id,
     product_name: item.product_name,
     variant_label: item.variant_label,
     quantity: item.quantity,
@@ -85,31 +86,50 @@ function decorateOrder(row) {
 // Applies every filter except `status` (used separately so tab counts can respect search/date/etc
 // filters without being constrained by the active tab itself) and pagination.
 function applyFilters(query, params) {
-  const { date_from, date_to, payment_status, min_total, max_total, city, pincode, courier, search } = params;
+  const { date_from, date_to, payment_status, payment_method, min_total, max_total, city, pincode, courier, search } = params;
 
   if (date_from) query = query.gte('created_at', date_from);
   if (date_to) query = query.lte('created_at', date_to);
   if (payment_status) query = query.eq('payment_status', payment_status);
+  if (payment_method) query = query.eq('payment_method', payment_method);
   if (min_total) query = query.gte('total', Number(min_total));
   if (max_total) query = query.lte('total', Number(max_total));
-  // shipping_address is jsonb ({ address, landmark, city, state, pincode, country } — see
-  // html/checkout.html); PostgREST supports the ->> text-extraction operator directly in a
-  // filter's column name.
   if (city) query = query.eq('shipping_address->>city', city);
   if (pincode) query = query.eq('shipping_address->>pincode', pincode);
   if (courier) query = query.eq('courier', courier);
   if (search) {
-    const term = `%${search}%`;
-    query = query.or(
-      `order_number.ilike.${term},customer_name.ilike.${term},customer_phone.ilike.${term},tracking_number.ilike.${term}`
-    );
+    const clean = String(search).replace(/[%_,()]/g, '').slice(0, 80);
+    if (clean) {
+      const term = `%${clean}%`;
+      query = query.or(
+        `order_number.ilike.${term},customer_name.ilike.${term},customer_phone.ilike.${term},tracking_number.ilike.${term}`
+      );
+    }
   }
   return query;
 }
 
+// 8 Overview Summary Cards calculated from real orders
+router.get('/overview', requireAuth, requirePermission('orders.view'), async (req, res) => {
+  const { data, error } = await supabaseAdmin.from('orders').select('status, payment_status');
+  if (error) return res.status(500).json({ error: error.message });
+
+  const rows = data ?? [];
+  res.json({
+    total_orders: rows.length,
+    new_orders: rows.filter((r) => r.status === 'pending').length,
+    processing_orders: rows.filter((r) => ['processing', 'packed', 'ready_to_ship'].includes(r.status)).length,
+    shipped_orders: rows.filter((r) => r.status === 'shipped').length,
+    delivered_orders: rows.filter((r) => r.status === 'delivered').length,
+    cancelled_orders: rows.filter((r) => r.status === 'cancelled').length,
+    pending_payments: rows.filter((r) => ['unpaid', 'pending', 'failed'].includes(r.payment_status) && r.status !== 'cancelled').length,
+    refunded_orders: rows.filter((r) => ['refund_initiated', 'refund_completed'].includes(r.status) || r.payment_status === 'refunded').length,
+  });
+});
+
 // Declared before /:id so literal sub-paths (couriers, bulk) don't get swallowed by the :id param
 // route below — same convention as the /barcode/:code route in server/routes/products.js.
-router.get('/couriers', requireAuth, async (req, res) => {
+router.get('/couriers', requireAuth, requirePermission('orders.view'), async (req, res) => {
   const { data, error } = await supabaseAdmin.from('orders').select('courier').not('courier', 'is', null);
   if (error) return res.status(500).json({ error: error.message });
 
@@ -177,19 +197,16 @@ router.patch('/bulk', requireAuth, async (req, res) => {
   res.json({ updated, failed });
 });
 
-router.get('/', requireAuth, async (req, res) => {
+router.get('/', requireAuth, requirePermission('orders.view'), async (req, res) => {
   const {
-    status, date_from, date_to, payment_status, min_total, max_total,
-    city, pincode, courier, search, limit, offset,
+    status, date_from, date_to, payment_status, payment_method, min_total, max_total,
+    city, pincode, courier, search, sort = 'newest', limit, offset,
   } = req.query;
 
-  const filterParams = { date_from, date_to, payment_status, min_total, max_total, city, pincode, courier, search };
+  const filterParams = { date_from, date_to, payment_status, payment_method, min_total, max_total, city, pincode, courier, search };
   const pageLimit = Math.min(Number(limit) || 25, 200);
   const pageOffset = Math.max(Number(offset) || 0, 0);
 
-  // Tab counts, computed off the SAME filters (minus status) as the page query, so counts reflect
-  // "how many pending orders match the current search/date/etc filters" — matches how Flipkart/
-  // Myntra seller-hub tab counts behave, not a global unfiltered count.
   const countsQuery = applyFilters(supabaseAdmin.from('orders').select('status'), filterParams);
   const { data: countsRows, error: countsError } = await countsQuery;
   if (countsError) return res.status(500).json({ error: countsError.message });
@@ -202,7 +219,13 @@ router.get('/', requireAuth, async (req, res) => {
     filterParams
   );
   if (status) query = query.eq('status', status);
-  query = query.order('created_at', { ascending: false }).range(pageOffset, pageOffset + pageLimit - 1);
+
+  if (sort === 'oldest') query = query.order('created_at', { ascending: true });
+  else if (sort === 'highest_total') query = query.order('total', { ascending: false });
+  else if (sort === 'lowest_total') query = query.order('total', { ascending: true });
+  else query = query.order('created_at', { ascending: false });
+
+  query = query.range(pageOffset, pageOffset + pageLimit - 1);
 
   const { data, error, count } = await query;
   if (error) return res.status(500).json({ error: error.message });
@@ -216,7 +239,7 @@ router.get('/', requireAuth, async (req, res) => {
   });
 });
 
-router.get('/:id', requireAuth, async (req, res) => {
+router.get('/:id', requireAuth, requirePermission('orders.view'), async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select(ORDER_SELECT)
@@ -225,18 +248,57 @@ router.get('/:id', requireAuth, async (req, res) => {
 
   if (error) return res.status(404).json({ error: error.message });
 
-  // Status timeline for the drawer — reuses audit_logs (server/lib/audit.js) rather than a new
-  // table, since PUT/PATCH already write a status_change row here on every real transition
-  // (Module 24, phase5_audit_logs.sql).
-  const { data: timeline } = await supabaseAdmin
-    .from('audit_logs')
-    .select('id, actor_email, details, created_at')
-    .eq('entity_type', 'order')
-    .eq('entity_id', req.params.id)
-    .eq('action', 'status_change')
-    .order('created_at', { ascending: true });
+  const safeTableQuery = async (table, filterCol) => {
+    try {
+      const r = await supabaseAdmin.from(table).select('*').eq(filterCol, req.params.id).order('created_at', { ascending: true });
+      return r.error ? [] : r.data ?? [];
+    } catch {
+      return [];
+    }
+  };
 
-  res.json({ order: decorateOrder(data), timeline: timeline || [] });
+  const [timelineRes, returns, paymentAttempts, refunds, shipments] = await Promise.all([
+    supabaseAdmin
+      .from('audit_logs')
+      .select('id, actor_email, details, created_at')
+      .eq('entity_type', 'order')
+      .eq('entity_id', req.params.id)
+      .eq('action', 'status_change')
+      .order('created_at', { ascending: true }),
+    safeTableQuery('returns', 'order_id'),
+    safeTableQuery('payment_attempts', 'order_id'),
+    safeTableQuery('refunds', 'order_id'),
+    safeTableQuery('shipments', 'order_id'),
+  ]);
+
+  let trackingEvents = [];
+  if (shipments.length > 0) {
+    try {
+      const { data: te } = await supabaseAdmin
+        .from('tracking_events')
+        .select('*')
+        .in('shipment_id', shipments.map((s) => s.id))
+        .order('event_time', { ascending: true });
+      trackingEvents = te ?? [];
+    } catch {
+      trackingEvents = [];
+    }
+  }
+
+  const refundedTotal =
+    returns.filter((r) => r.status === 'refunded').reduce((sum, r) => sum + Number(r.refund_amount || 0), 0) +
+    refunds.filter((r) => r.status === 'processed' || r.status === 'completed').reduce((sum, r) => sum + Number(r.amount || 0), 0);
+
+  res.json({
+    order: decorateOrder(data),
+    timeline: timelineRes.data || [],
+    returns,
+    payment_attempts: paymentAttempts,
+    refunds,
+    refunded_total: refundedTotal,
+    shipments,
+    tracking_events: trackingEvents,
+  });
 });
 
 // Creates an order and its line items, and decrements stock for each variant sold.

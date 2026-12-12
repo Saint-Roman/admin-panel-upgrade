@@ -5,11 +5,23 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { sendEmail } from '../lib/email.js';
 import * as wa from '../lib/whatsapp.js';
+import { logAudit } from '../lib/audit.js';
 
 const router = Router();
 router.use(requireAuth, requirePermission('support.manage'));
 
-const STATUSES = ['open', 'in_progress', 'resolved', 'closed'];
+const STATUSES = ['open', 'in_progress', 'waiting_for_customer', 'resolved', 'closed'];
+
+// List active staff members for ticket assignment dropdown
+router.get('/agents', async (req, res) => {
+  const { data, error } = await supabaseAdmin
+    .from('profiles')
+    .select('id, full_name, role, designation')
+    .neq('is_active', false)
+    .order('full_name', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ agents: data ?? [] });
+});
 
 const replySchema = z.object({
   channel: z.enum(['email', 'whatsapp', 'internal']),
@@ -53,7 +65,7 @@ router.get('/', async (req, res) => {
 });
 
 router.put('/:id', async (req, res) => {
-  const { status, priority, internal_note } = req.body;
+  const { status, priority, internal_note, assigned_to, category } = req.body;
   const patch = { updated_at: new Date().toISOString() };
   if (status !== undefined) {
     patch.status = status;
@@ -61,6 +73,8 @@ router.put('/:id', async (req, res) => {
   }
   if (priority !== undefined) patch.priority = priority;
   if (internal_note !== undefined) patch.internal_note = internal_note;
+  if (assigned_to !== undefined) patch.assigned_to = assigned_to || null;
+  if (category !== undefined) patch.category = category;
 
   const { data, error } = await supabaseAdmin
     .from('support_tickets')
@@ -70,6 +84,17 @@ router.put('/:id', async (req, res) => {
     .single();
 
   if (error) return res.status(400).json({ error: error.message });
+
+  await logAudit({
+    actorEmail: req.user.email,
+    actorRole: req.user.role,
+    action: assigned_to !== undefined ? 'ticket_assigned' : 'ticket_updated',
+    entityType: 'support_ticket',
+    entityId: data.id,
+    after: { status: data.status, priority: data.priority, assigned_to: data.assigned_to },
+    ip: req.ip,
+  });
+
   res.json({ ticket: data });
 });
 

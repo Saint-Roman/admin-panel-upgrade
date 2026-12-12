@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { supabaseAdmin } from '../config/supabase.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
+import { logAudit } from '../lib/audit.js';
 
 const router = Router();
 router.use(requireAuth, requirePermission('cms.manage'));
@@ -31,6 +32,7 @@ router.post('/', validateBody(testimonialSchema), async (req, res) => {
 });
 
 router.put('/:id', validateBody(testimonialSchema.partial()), async (req, res) => {
+  const { data: before } = await supabaseAdmin.from('testimonials').select('approval_status, is_active').eq('id', req.params.id).maybeSingle();
   const { data, error } = await supabaseAdmin
     .from('testimonials')
     .update({ ...req.body, updated_at: new Date().toISOString() })
@@ -38,6 +40,23 @@ router.put('/:id', validateBody(testimonialSchema.partial()), async (req, res) =
     .select()
     .single();
   if (error) return res.status(400).json({ error: error.message });
+
+  await logAudit({
+    actorEmail: req.user.email,
+    actorRole: req.user.role,
+    action:
+      req.body.approval_status === 'approved'
+        ? 'testimonial_approved'
+        : req.body.approval_status === 'rejected'
+        ? 'testimonial_rejected'
+        : 'testimonial_updated',
+    entityType: 'testimonial',
+    entityId: data.id,
+    before,
+    after: { approval_status: data.approval_status, is_active: data.is_active },
+    ip: req.ip,
+  });
+
   res.json({ testimonial: data });
 });
 

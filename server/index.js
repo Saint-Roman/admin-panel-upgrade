@@ -37,6 +37,7 @@ import whatsappRoutes from './routes/whatsapp.js';
 import abandonedCartsRoutes from './routes/abandonedCarts.js';
 import newsletterRoutes from './routes/newsletter.js';
 import searchRoutes from './routes/search.js';
+import communicationsRoutes from './routes/communications.js';
 import { runScheduledReminders } from './lib/abandonedCarts.js';
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -111,6 +112,7 @@ app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/abandoned-carts', abandonedCartsRoutes);
 app.use('/api/newsletter', newsletterRoutes);
 app.use('/api/search', searchRoutes);
+app.use('/api/communications', communicationsRoutes);
 app.use((err, req, res, next) => {
   console.error(err);
   if (err.type === 'entity.too.large') {

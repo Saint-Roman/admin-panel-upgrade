@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { supabaseAdmin } from '../config/supabase.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { logAudit } from '../lib/audit.js';
 
 const router = Router();
 router.use(requireAuth, requirePermission('marketing.manage'));
@@ -33,13 +34,22 @@ router.get('/', requireAuth, async (req, res) => {
   res.json({ influencers: rows });
 });
 
-router.post('/', requireAuth, async (req, res) => {
+router.post('/', async (req, res) => {
   const { data, error } = await supabaseAdmin.from('influencers').insert(req.body).select().single();
   if (error) return res.status(400).json({ error: error.message });
+  await logAudit({
+    actorEmail: req.user.email,
+    actorRole: req.user.role,
+    action: 'influencer_created',
+    entityType: 'influencer',
+    entityId: data.id,
+    after: { name: data.name, coupon_code: data.coupon_code },
+    ip: req.ip,
+  });
   res.status(201).json({ influencer: data });
 });
 
-router.put('/:id', requireAuth, async (req, res) => {
+router.put('/:id', async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from('influencers')
     .update({ ...req.body, updated_at: new Date().toISOString() })
@@ -47,6 +57,15 @@ router.put('/:id', requireAuth, async (req, res) => {
     .select()
     .single();
   if (error) return res.status(400).json({ error: error.message });
+  await logAudit({
+    actorEmail: req.user.email,
+    actorRole: req.user.role,
+    action: 'influencer_updated',
+    entityType: 'influencer',
+    entityId: data.id,
+    after: { name: data.name, coupon_code: data.coupon_code, commission_percent: data.commission_percent },
+    ip: req.ip,
+  });
   res.json({ influencer: data });
 });
 

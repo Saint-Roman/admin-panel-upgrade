@@ -115,6 +115,7 @@ function formatStatus(status: string) {
 
 interface OrderItem {
   id: string
+  product_id?: string
   product_name: string
   variant_label: string | null
   quantity: number
@@ -137,6 +138,7 @@ interface Order {
   id: string
   order_number: string
   status: Status
+  customer_id?: string | null
   customer_name: string
   customer_email: string | null
   customer_phone: string | null
@@ -394,6 +396,8 @@ export function OrdersPage() {
   const [city, setCity] = useState('')
   const [pincode, setPincode] = useState('')
   const [courierFilter, setCourierFilter] = useState('all')
+  const [paymentMethod, setPaymentMethod] = useState('all')
+  const [sortBy, setSortBy] = useState('newest')
 
   // Pagination
   const [page, setPage] = useState(0)
@@ -404,7 +408,16 @@ export function OrdersPage() {
 
   // Drawer
   const [drawerOrderId, setDrawerOrderId] = useState<string | null>(null)
-  const [drawerData, setDrawerData] = useState<{ order: Order; timeline: TimelineEntry[] } | null>(null)
+  const [drawerData, setDrawerData] = useState<{
+    order: Order
+    timeline: TimelineEntry[]
+    returns?: { id: string; status: string; refund_amount: number; created_at: string }[]
+    payment_attempts?: { id: string; gateway?: string; provider_payment_id?: string; status?: string; created_at: string }[]
+    refunds?: { id: string; amount: number; status: string; created_at: string }[]
+    refunded_total?: number
+    shipments?: { id: string; provider?: string; awb?: string; tracking_url?: string; status?: string; estimated_delivery?: string }[]
+    tracking_events?: { id: string; status?: string; location?: string; description?: string; event_time?: string }[]
+  } | null>(null)
   const [drawerLoading, setDrawerLoading] = useState(false)
   const [drawerNotes, setDrawerNotes] = useState('')
   const [savingNotes, setSavingNotes] = useState(false)
@@ -442,6 +455,8 @@ export function OrdersPage() {
         // that date, excluding anything created later that same day.
         date_to: dateTo ? `${dateTo}T23:59:59.999` : undefined,
         payment_status: paymentStatus !== 'all' ? paymentStatus : undefined,
+        payment_method: paymentMethod !== 'all' ? paymentMethod : undefined,
+        sort: sortBy,
         min_total: minTotal || undefined,
         max_total: maxTotal || undefined,
         city: city || undefined,
@@ -451,8 +466,18 @@ export function OrdersPage() {
         offset: page * pageSize,
       })
     )
-  }, [activeStatus, debouncedSearch, dateFrom, dateTo, paymentStatus, minTotal, maxTotal, city, pincode, courierFilter, page, pageSize])
+  }, [activeStatus, debouncedSearch, dateFrom, dateTo, paymentStatus, paymentMethod, sortBy, minTotal, maxTotal, city, pincode, courierFilter, page, pageSize])
 
+  const { data: overviewData } = useApiResource<{
+    total_orders: number
+    new_orders: number
+    processing_orders: number
+    shipped_orders: number
+    delivered_orders: number
+    cancelled_orders: number
+    pending_payments: number
+    refunded_orders: number
+  }>('/orders/overview')
   const { data, loading, error, refetch } = useApiResource<OrdersResponse>(queryPath)
   const { data: couriersData } = useApiResource<{ couriers: string[] }>('/orders/couriers')
   const { data: inventoryData } = useApiResource<{ variants: InventoryVariant[] }>('/inventory')
@@ -694,7 +719,10 @@ export function OrdersPage() {
   return (
     <div className="flex flex-col gap-4 pb-24">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Orders</h1>
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Orders</h1>
+          <p className="text-sm text-muted-foreground">Complete order lifecycle, line items, payments, and shipment tracking.</p>
+        </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={handleExportCsv}>
             <Download />
@@ -850,6 +878,29 @@ export function OrdersPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Select value={paymentMethod} onValueChange={(v) => setPaymentMethod(v ?? 'all')}>
+            <SelectTrigger className="w-36">
+              <SelectValue placeholder="All methods" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All methods</SelectItem>
+              <SelectItem value="cod">COD</SelectItem>
+              <SelectItem value="upi">UPI</SelectItem>
+              <SelectItem value="card">Card</SelectItem>
+              <SelectItem value="razorpay">Razorpay</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={sortBy} onValueChange={(v) => setSortBy(v ?? 'newest')}>
+            <SelectTrigger className="w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="newest">Newest first</SelectItem>
+              <SelectItem value="oldest">Oldest first</SelectItem>
+              <SelectItem value="highest_total">Highest total</SelectItem>
+              <SelectItem value="lowest_total">Lowest total</SelectItem>
+            </SelectContent>
+          </Select>
           <Input placeholder="Min ₹" type="number" value={minTotal} onChange={(e) => setMinTotal(e.target.value)} className="w-24" />
           <span className="text-xs text-muted-foreground">–</span>
           <Input placeholder="Max ₹" type="number" value={maxTotal} onChange={(e) => setMaxTotal(e.target.value)} className="w-24" />
@@ -857,6 +908,27 @@ export function OrdersPage() {
           <Input placeholder="Pincode" value={pincode} onChange={(e) => setPincode(e.target.value)} className="w-28" />
         </div>
       </div>
+
+      {/* ── 8 Orders Overview Summary Cards ── */}
+      {overviewData && (
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+          {[
+            { label: 'Total', value: overviewData.total_orders },
+            { label: 'New', value: overviewData.new_orders },
+            { label: 'Processing', value: overviewData.processing_orders },
+            { label: 'Shipped', value: overviewData.shipped_orders },
+            { label: 'Delivered', value: overviewData.delivered_orders },
+            { label: 'Cancelled', value: overviewData.cancelled_orders },
+            { label: 'Pending Pay', value: overviewData.pending_payments },
+            { label: 'Refunded', value: overviewData.refunded_orders },
+          ].map((card) => (
+            <div key={card.label} className="rounded-xl border border-border bg-card px-3 py-2.5">
+              <p className="text-[11px] text-muted-foreground">{card.label}</p>
+              <p className="mt-0.5 text-lg font-bold">{card.value}</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* ── Status pill tabs ── */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -1140,26 +1212,37 @@ export function OrdersPage() {
                 </div>
 
                 <div>
-                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Items</h3>
-                  <div className="flex flex-col gap-2">
-                    {drawerData.order.order_items.map((item) => (
-                      <div key={item.id} className="flex items-center gap-2 rounded-lg border p-2">
-                        {item.image_url ? (
-                          <img src={item.image_url} alt="" className="size-10 rounded-md border object-cover" />
-                        ) : (
-                          <div className="flex size-10 items-center justify-center rounded-md border bg-muted">
-                            <Package className="size-4 text-muted-foreground" />
-                          </div>
-                        )}
-                        <div className="flex flex-1 flex-col text-sm">
-                          <span>{item.product_name}{item.variant_label ? ` (${item.variant_label})` : ''}</span>
-                          <span className="text-xs text-muted-foreground">
-                            {item.quantity} × {formatCurrency(item.unit_price)}
-                          </span>
-                        </div>
-                        <span className="text-sm font-medium">{formatCurrency(item.line_total)}</span>
-                      </div>
-                    ))}
+                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Ordered Products ({drawerData.order.order_items.length})</h3>
+                  <div className="overflow-x-auto rounded-lg border">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="text-xs">Product ID</TableHead>
+                          <TableHead className="text-xs">Product</TableHead>
+                          <TableHead className="text-xs">Price</TableHead>
+                          <TableHead className="text-xs">Qty</TableHead>
+                          <TableHead className="text-xs text-right">Subtotal</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {drawerData.order.order_items.map((item) => (
+                          <TableRow key={item.id}>
+                            <TableCell className="font-mono text-xs text-muted-foreground">
+                              {(item.product_id || item.id).slice(0, 8)}
+                            </TableCell>
+                            <TableCell className="text-xs font-medium">
+                              {item.product_name}
+                              {item.variant_label ? ` (${item.variant_label})` : ''}
+                            </TableCell>
+                            <TableCell className="text-xs">{formatCurrency(item.unit_price)}</TableCell>
+                            <TableCell className="text-xs">{item.quantity}</TableCell>
+                            <TableCell className="text-right text-xs font-medium">
+                              {formatCurrency(item.line_total)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
                   </div>
                   <div className="mt-2 flex flex-col gap-1 text-sm">
                     <div className="flex justify-between text-muted-foreground">
@@ -1176,28 +1259,59 @@ export function OrdersPage() {
                         <span>-{formatCurrency(drawerData.order.discount_amount)}</span>
                       </div>
                     )}
-                    <div className="flex justify-between font-medium">
-                      <span>Total</span>
+                    {(drawerData.refunded_total ?? 0) > 0 && (
+                      <div className="flex justify-between text-destructive">
+                        <span>Refunded</span>
+                        <span>-{formatCurrency(drawerData.refunded_total ?? 0)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between border-t border-border pt-1 font-semibold">
+                      <span>Final Order Total</span>
                       <span>{formatCurrency(drawerData.order.total)}</span>
                     </div>
                   </div>
                 </div>
 
                 <div>
-                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Shipping address</h3>
-                  <p className="text-sm">{drawerData.order.customer_name}</p>
-                  <p className="text-sm text-muted-foreground">{formatAddress(drawerData.order.shipping_address)}</p>
-                  {drawerData.order.customer_phone && <p className="text-sm text-muted-foreground">{drawerData.order.customer_phone}</p>}
+                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Customer & Shipping Address</h3>
+                  <p className="text-sm font-medium">
+                    {drawerData.order.customer_name}
+                    {drawerData.order.customer_id && (
+                      <span className="ml-2 font-mono text-xs text-muted-foreground">
+                        ID: {drawerData.order.customer_id.slice(0, 8)}
+                      </span>
+                    )}
+                  </p>
+                  {drawerData.order.customer_email && <p className="text-xs text-muted-foreground">{drawerData.order.customer_email}</p>}
+                  {drawerData.order.customer_phone && <p className="text-xs text-muted-foreground">{drawerData.order.customer_phone}</p>}
+                  <p className="mt-1 text-xs text-muted-foreground">{formatAddress(drawerData.order.shipping_address)}</p>
                 </div>
 
                 <div>
-                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Payment</h3>
-                  <div className="flex items-center gap-2">
+                  <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Payment & Shipment</h3>
+                  <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="outline" className={paymentBadge(drawerData.order).className}>
                       {paymentBadge(drawerData.order).label}
                     </Badge>
-                    <span className="text-sm text-muted-foreground">{drawerData.order.payment_method ?? 'Not recorded'}</span>
+                    <span className="text-xs text-muted-foreground uppercase">{drawerData.order.payment_method ?? 'Not recorded'}</span>
+                    {drawerData.order.courier && (
+                      <Badge variant="secondary" className="text-xs">
+                        {drawerData.order.courier}{drawerData.order.tracking_number ? ` · ${drawerData.order.tracking_number}` : ''}
+                      </Badge>
+                    )}
                   </div>
+                  {drawerData.tracking_events && drawerData.tracking_events.length > 0 && (
+                    <div className="mt-2 flex flex-col gap-1 rounded-lg border border-border p-2 text-xs">
+                      {drawerData.tracking_events.map((ev) => (
+                        <div key={ev.id} className="flex justify-between gap-2">
+                          <span>{ev.status || ev.description}</span>
+                          <span className="text-muted-foreground">
+                            {ev.event_time ? new Date(ev.event_time).toLocaleString('en-IN') : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div>

@@ -1,5 +1,37 @@
 import { supabaseAnon, supabaseAdmin } from '../config/supabase.js';
 
+export const SESSION_TIMEOUT_MINUTES = 60;
+
+export const ALL_PERMISSION_KEYS = [
+  { key: 'dashboard.view', label: 'View Dashboard', group: 'Overview' },
+  { key: 'orders.view', label: 'View Orders', group: 'Orders' },
+  { key: 'orders.edit', label: 'Update Orders', group: 'Orders' },
+  { key: 'orders.override', label: 'Manual Order Status Override', group: 'Orders' },
+  { key: 'products.view', label: 'View Products & Categories', group: 'Catalogue' },
+  { key: 'products.edit', label: 'Create/Edit Products', group: 'Catalogue' },
+  { key: 'inventory.view', label: 'View Inventory & Warehouse', group: 'Inventory' },
+  { key: 'inventory.adjust', label: 'Adjust Stock & Transfers', group: 'Inventory' },
+  { key: 'shipping.manage', label: 'Manage Shipping & NDR', group: 'Fulfilment' },
+  { key: 'returns.manage', label: 'Manage Returns & QC', group: 'Fulfilment' },
+  { key: 'refunds.create', label: 'Initiate Refunds', group: 'Finance' },
+  { key: 'refunds.approve', label: 'Approve High-Value Refunds', group: 'Finance' },
+  { key: 'finance.view', label: 'View Finance', group: 'Finance' },
+  { key: 'finance.reconcile', label: 'Reconcile Settlements', group: 'Finance' },
+  { key: 'customers.view', label: 'View Customers & CRM', group: 'Customers' },
+  { key: 'customers.edit', label: 'Edit & Merge Customers', group: 'Customers' },
+  { key: 'customers.view_pii', label: 'View Unmasked Customer PII', group: 'Customers' },
+  { key: 'marketing.manage', label: 'Marketing, Campaigns, Coupons & Carts', group: 'Growth' },
+  { key: 'support.manage', label: 'Manage Support Tickets', group: 'Support' },
+  { key: 'cms.manage', label: 'Manage CMS (Banners, FAQs, Blog, Media)', group: 'Content' },
+  { key: 'ai.use', label: 'Use AI Control Center', group: 'AI' },
+  { key: 'reports.view', label: 'View Reports', group: 'Analytics' },
+  { key: 'reports.export', label: 'Export Reports', group: 'Analytics' },
+  { key: 'notifications.view', label: 'View Stock Notifications', group: 'System' },
+  { key: 'audit.view', label: 'View Audit Logs', group: 'Governance' },
+  { key: 'team.manage', label: 'Manage Teams & Employees', group: 'Governance' },
+  { key: 'settings.manage', label: 'Manage Store Settings', group: 'Governance' },
+];
+
 export const ROLE_PERMISSIONS = {
   super_admin: ['*'],
   admin: ['*'],
@@ -60,14 +92,24 @@ export function getPermissionsForRole(role) {
   return ROLE_PERMISSIONS[role] ?? [];
 }
 
+export function resolveUserPermissions(profile) {
+  if (!profile) return [];
+  if (profile.role === 'super_admin' || profile.role === 'admin') {
+    return ['*'];
+  }
+  if (Array.isArray(profile.custom_permissions) && profile.custom_permissions.length > 0) {
+    return profile.custom_permissions;
+  }
+  return getPermissionsForRole(profile.role);
+}
+
 export function hasPermission(user, permissionKey) {
   const perms = user?.permissions ?? getPermissionsForRole(user?.role);
   return perms.includes('*') || perms.includes(permissionKey);
 }
 
 // Verifies the Supabase access token sent from the admin frontend and attaches staff
-// profile + role + permissions to req. Rejects storefront customers (users without a
-// `profiles` row) with 403 so customer JWTs can never escalate to admin access.
+// profile + role + effective permissions to req. Blocks non-staff and deactivated accounts.
 export async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization ?? '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
@@ -84,7 +126,7 @@ export async function requireAuth(req, res, next) {
 
   const { data: profile, error: profileError } = await supabaseAdmin
     .from('profiles')
-    .select('id, role, full_name')
+    .select('*')
     .eq('id', data.user.id)
     .maybeSingle();
 
@@ -99,12 +141,24 @@ export async function requireAuth(req, res, next) {
     });
   }
 
-  const permissions = getPermissionsForRole(profile.role);
+  if (profile.is_active === false || profile.employment_status === 'terminated') {
+    return res.status(403).json({
+      error: 'Your employee account has been deactivated. Contact a Super Admin.',
+      code: 'ACCOUNT_DEACTIVATED',
+    });
+  }
+
+  const permissions = resolveUserPermissions(profile);
 
   req.user = {
     ...data.user,
     role: profile.role,
     full_name: profile.full_name ?? null,
+    employee_id: profile.employee_id ?? null,
+    team_id: profile.team_id ?? null,
+    designation: profile.designation ?? null,
+    is_active: profile.is_active !== false,
+    must_change_password: Boolean(profile.must_change_password),
     permissions,
   };
   next();

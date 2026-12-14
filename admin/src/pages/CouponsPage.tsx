@@ -31,6 +31,8 @@ interface Coupon {
   type: CouponType
   value: number
   min_order_value: number
+  max_discount?: number | null
+  expires_at?: string | null
   usage_limit: number | null
   usage_count: number
   is_active: boolean
@@ -45,6 +47,8 @@ export function CouponsPage() {
   const [type, setType] = useState<CouponType>('percentage')
   const [value, setValue] = useState('')
   const [minOrderValue, setMinOrderValue] = useState('0')
+  const [maxDiscount, setMaxDiscount] = useState('')
+  const [expiresAt, setExpiresAt] = useState('')
   const [usageLimit, setUsageLimit] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -54,6 +58,8 @@ export function CouponsPage() {
     setType('percentage')
     setValue('')
     setMinOrderValue('0')
+    setMaxDiscount('')
+    setExpiresAt('')
     setUsageLimit('')
   }
 
@@ -68,6 +74,8 @@ export function CouponsPage() {
     setType(coupon.type)
     setValue(String(coupon.value))
     setMinOrderValue(String(coupon.min_order_value))
+    setMaxDiscount(coupon.max_discount != null ? String(coupon.max_discount) : '')
+    setExpiresAt(coupon.expires_at ? coupon.expires_at.slice(0, 10) : '')
     setUsageLimit(coupon.usage_limit != null ? String(coupon.usage_limit) : '')
     setOpen(true)
   }
@@ -81,6 +89,8 @@ export function CouponsPage() {
         type,
         value: Number(value) || 0,
         min_order_value: Number(minOrderValue) || 0,
+        max_discount: maxDiscount === '' ? null : Number(maxDiscount),
+        expires_at: expiresAt === '' ? null : new Date(expiresAt).toISOString(),
         usage_limit: usageLimit === '' ? null : Number(usageLimit),
       }
       if (editingId) {
@@ -182,6 +192,27 @@ export function CouponsPage() {
                   />
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="c-max">Max discount cap (₹)</Label>
+                  <Input
+                    id="c-max"
+                    type="number"
+                    placeholder="No cap"
+                    value={maxDiscount}
+                    onChange={(e) => setMaxDiscount(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="c-exp">Expires on</Label>
+                  <Input
+                    id="c-exp"
+                    type="date"
+                    value={expiresAt}
+                    onChange={(e) => setExpiresAt(e.target.value)}
+                  />
+                </div>
+              </div>
               <DialogFooter>
                 <Button type="submit" disabled={saving}>
                   {saving ? 'Saving…' : editingId ? 'Save changes' : 'Create'}
@@ -206,6 +237,7 @@ export function CouponsPage() {
               <TableHead>Code</TableHead>
               <TableHead>Discount</TableHead>
               <TableHead>Min order</TableHead>
+              <TableHead>Expires</TableHead>
               <TableHead>Usage</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="w-40" />
@@ -217,6 +249,9 @@ export function CouponsPage() {
                 <TableCell className="font-medium">{coupon.code}</TableCell>
                 <TableCell>{formatValue(coupon)}</TableCell>
                 <TableCell className="text-muted-foreground">₹{coupon.min_order_value}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {coupon.expires_at ? new Date(coupon.expires_at).toLocaleDateString('en-IN') : 'Never'}
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   {coupon.usage_count}
                   {coupon.usage_limit != null ? ` / ${coupon.usage_limit}` : ''}
@@ -242,7 +277,7 @@ export function CouponsPage() {
             ))}
             {data.coupons.length === 0 && (
               <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground">
+                <TableCell colSpan={7} className="text-center text-muted-foreground">
                   No coupons yet.
                 </TableCell>
               </TableRow>

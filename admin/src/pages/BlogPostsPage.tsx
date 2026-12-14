@@ -32,7 +32,12 @@ interface Post {
   excerpt: string | null
   content: string | null
   featured_image_url: string | null
-  status: 'draft' | 'published'
+  author_name?: string | null
+  category?: string | null
+  seo_title?: string | null
+  seo_description?: string | null
+  scheduled_at?: string | null
+  status: 'draft' | 'scheduled' | 'published' | 'archived'
 }
 
 function slugify(value: string) {
@@ -52,7 +57,12 @@ export function BlogPostsPage() {
   const [excerpt, setExcerpt] = useState('')
   const [content, setContent] = useState('')
   const [featuredImage, setFeaturedImage] = useState('')
-  const [status, setStatus] = useState<'draft' | 'published'>('draft')
+  const [authorName, setAuthorName] = useState('')
+  const [category, setCategory] = useState('')
+  const [seoTitle, setSeoTitle] = useState('')
+  const [seoDescription, setSeoDescription] = useState('')
+  const [scheduledAt, setScheduledAt] = useState('')
+  const [status, setStatus] = useState<'draft' | 'scheduled' | 'published' | 'archived'>('draft')
   const [saving, setSaving] = useState(false)
 
   function resetForm() {
@@ -61,6 +71,11 @@ export function BlogPostsPage() {
     setExcerpt('')
     setContent('')
     setFeaturedImage('')
+    setAuthorName('')
+    setCategory('')
+    setSeoTitle('')
+    setSeoDescription('')
+    setScheduledAt('')
     setStatus('draft')
   }
 
@@ -75,6 +90,11 @@ export function BlogPostsPage() {
     setExcerpt(post.excerpt ?? '')
     setContent(post.content ?? '')
     setFeaturedImage(post.featured_image_url ?? '')
+    setAuthorName(post.author_name ?? '')
+    setCategory(post.category ?? '')
+    setSeoTitle(post.seo_title ?? '')
+    setSeoDescription(post.seo_description ?? '')
+    setScheduledAt(post.scheduled_at ? post.scheduled_at.slice(0, 16) : '')
     setStatus(post.status)
     setOpen(true)
   }
@@ -83,7 +103,19 @@ export function BlogPostsPage() {
     e.preventDefault()
     setSaving(true)
     try {
-      const body = { title, slug: slugify(title), excerpt, content, featured_image_url: featuredImage || null, status }
+      const body = {
+        title,
+        slug: slugify(title),
+        excerpt,
+        content,
+        featured_image_url: featuredImage || null,
+        author_name: authorName || null,
+        category: category || null,
+        seo_title: seoTitle || null,
+        seo_description: seoDescription || null,
+        scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
+        status,
+      }
       if (editingId) {
         await apiFetch(`/cms/posts/${editingId}`, { method: 'PUT', body: JSON.stringify(body) })
         toast.success('Post updated')
@@ -144,15 +176,41 @@ export function BlogPostsPage() {
                   onChange={(e) => setContent(e.target.value)}
                 />
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="b-author">Author</Label>
+                  <Input id="b-author" value={authorName} onChange={(e) => setAuthorName(e.target.value)} placeholder="Saint Roman Editorial" />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="b-cat">Category</Label>
+                  <Input id="b-cat" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Style Guide / Care" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="b-seo-t">SEO Title</Label>
+                  <Input id="b-seo-t" value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="b-sched">Schedule Publish</Label>
+                  <Input id="b-sched" type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} />
+                </div>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="b-seo-d">SEO Meta Description</Label>
+                <Input id="b-seo-d" value={seoDescription} onChange={(e) => setSeoDescription(e.target.value)} />
+              </div>
               <div className="flex flex-col gap-2">
                 <Label>Status</Label>
-                <Select value={status} onValueChange={(value) => setStatus((value as 'draft' | 'published') ?? 'draft')}>
+                <Select value={status} onValueChange={(value) => setStatus((value as Post['status']) ?? 'draft')}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="draft">Draft</SelectItem>
+                    <SelectItem value="scheduled">Scheduled</SelectItem>
                     <SelectItem value="published">Published</SelectItem>
+                    <SelectItem value="archived">Archived</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

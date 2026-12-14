@@ -424,8 +424,20 @@
                     <!-- Live FAQs from the Saint Roman admin panel (server/routes/public.js) -->
                     <script>
                         (function () {
-                            var API_BASE = 'https://saint-roman-main.onrender.com/api/public';
+                            var isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+                            var API_BASE = isLocal
+                                ? 'http://localhost:4000/api/public'
+                                : 'https://saint-roman-main.onrender.com/api/public';
                             var container = document.getElementById('accordion');
+
+                            function escapeHtml(str) {
+                                return String(str == null ? '' : str)
+                                    .replace(/&/g, '&amp;')
+                                    .replace(/</g, '&lt;')
+                                    .replace(/>/g, '&gt;')
+                                    .replace(/"/g, '&quot;')
+                                    .replace(/'/g, '&#39;');
+                            }
 
                             fetch(API_BASE + '/faqs')
                                 .then(function (res) { return res.json(); })
@@ -442,18 +454,18 @@
                                             '<div class="accordion-item wow fadeInUp">' +
                                             '  <h2 class="accordion-header" id="heading' + n + '">' +
                                             '    <button class="accordion-button' + (index === 0 ? '' : ' collapsed') + '" type="button" data-bs-toggle="collapse" data-bs-target="#collapse' + n + '" aria-expanded="' + (index === 0 ? 'true' : 'false') + '" aria-controls="collapse' + n + '">' +
-                                                   faq.question +
+                                                   escapeHtml(faq.question) +
                                             '    </button>' +
                                             '  </h2>' +
                                             '  <div id="collapse' + n + '" class="accordion-collapse collapse' + (index === 0 ? ' show' : '') + '" role="region" aria-labelledby="heading' + n + '" data-bs-parent="#accordion">' +
-                                            '    <div class="accordion-body"><p>' + faq.answer + '</p></div>' +
+                                            '    <div class="accordion-body"><p>' + escapeHtml(faq.answer) + '</p></div>' +
                                             '  </div>' +
                                             '</div>'
                                         );
                                     }).join('');
                                 })
                                 .catch(function (err) {
-                                    container.innerHTML = '<p>Could not load FAQs (' + err.message + ').</p>';
+                                    container.textContent = 'Could not load FAQs (' + err.message + ').';
                                 });
                         })();
                     </script>

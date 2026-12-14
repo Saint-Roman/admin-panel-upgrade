@@ -27,6 +27,7 @@ interface Testimonial {
   rating: number
   sort_order: number
   is_active: boolean
+  approval_status?: 'pending' | 'approved' | 'rejected'
 }
 
 export function TestimonialsPage() {
@@ -41,6 +42,7 @@ export function TestimonialsPage() {
   const [rating, setRating] = useState('5')
   const [sortOrder, setSortOrder] = useState('0')
   const [isActive, setIsActive] = useState(true)
+  const [approvalStatus, setApprovalStatus] = useState<'pending' | 'approved' | 'rejected'>('approved')
   const [saving, setSaving] = useState(false)
 
   function resetForm() {
@@ -52,6 +54,7 @@ export function TestimonialsPage() {
     setRating('5')
     setSortOrder('0')
     setIsActive(true)
+    setApprovalStatus('approved')
   }
 
   function handleOpenChange(nextOpen: boolean) {
@@ -68,6 +71,7 @@ export function TestimonialsPage() {
     setRating(String(testimonial.rating))
     setSortOrder(String(testimonial.sort_order))
     setIsActive(testimonial.is_active)
+    setApprovalStatus(testimonial.approval_status ?? 'approved')
     setOpen(true)
   }
 
@@ -83,6 +87,7 @@ export function TestimonialsPage() {
         rating: Number(rating) || 0,
         sort_order: Number(sortOrder) || 0,
         is_active: isActive,
+        approval_status: approvalStatus,
       }
       if (editingId) {
         await apiFetch(`/testimonials/${editingId}`, { method: 'PUT', body: JSON.stringify(body) })
@@ -127,7 +132,14 @@ export function TestimonialsPage() {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Testimonials</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-2xl font-semibold">Testimonials</h1>
+          {data && (
+            <Badge variant="outline">
+              {data.testimonials.length} total · {data.testimonials.filter((t) => t.is_active).length} active
+            </Badge>
+          )}
+        </div>
         <Dialog open={open} onOpenChange={handleOpenChange}>
           <DialogTrigger render={<Button>New testimonial</Button>} />
           <DialogContent>
@@ -179,6 +191,19 @@ export function TestimonialsPage() {
                   <Label htmlFor="t-sort">Sort order</Label>
                   <Input id="t-sort" type="number" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
                 </div>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="t-approval">Approval status</Label>
+                <select
+                  id="t-approval"
+                  value={approvalStatus}
+                  onChange={(e) => setApprovalStatus(e.target.value as 'pending' | 'approved' | 'rejected')}
+                  className="h-9 rounded-md border bg-background px-3 text-sm"
+                >
+                  <option value="approved">Approved</option>
+                  <option value="pending">Pending review</option>
+                  <option value="rejected">Rejected</option>
+                </select>
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -237,9 +262,14 @@ export function TestimonialsPage() {
                 <TableCell>{testimonial.rating}</TableCell>
                 <TableCell className="text-muted-foreground">{testimonial.sort_order}</TableCell>
                 <TableCell>
-                  <Badge variant={testimonial.is_active ? 'default' : 'secondary'}>
-                    {testimonial.is_active ? 'Active' : 'Inactive'}
-                  </Badge>
+                  <div className="flex gap-1">
+                    <Badge variant={testimonial.is_active ? 'default' : 'secondary'}>
+                      {testimonial.is_active ? 'Active' : 'Inactive'}
+                    </Badge>
+                    {testimonial.approval_status && testimonial.approval_status !== 'approved' && (
+                      <Badge variant="outline">{testimonial.approval_status}</Badge>
+                    )}
+                  </div>
                 </TableCell>
                 <TableCell className="flex justify-end gap-1">
                   <Button size="sm" variant="ghost" onClick={() => handleEdit(testimonial)}>
@@ -254,6 +284,13 @@ export function TestimonialsPage() {
                 </TableCell>
               </TableRow>
             ))}
+            {data.testimonials.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={7} className="text-center text-muted-foreground">
+                  No testimonials yet.
+                </TableCell>
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       )}

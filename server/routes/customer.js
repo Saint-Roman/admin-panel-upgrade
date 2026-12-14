@@ -249,4 +249,36 @@ router.post('/cart', async (req, res) => {
     res.json({ success: true });
 });
 
+// Self-service promotional communication preferences (unchecked by default on storefront/app;
+// strictly separate from transactional order notifications).
+router.put('/consent', async (req, res) => {
+    const patch = {
+        consent_updated_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+    };
+    if (typeof req.body.whatsapp_marketing_consent === 'boolean') {
+        patch.whatsapp_marketing_consent = req.body.whatsapp_marketing_consent;
+        patch.whatsapp_opted_out = !req.body.whatsapp_marketing_consent;
+    }
+    if (typeof req.body.email_marketing_consent === 'boolean') {
+        patch.email_marketing_consent = req.body.email_marketing_consent;
+    }
+    if (typeof req.body.sms_marketing_consent === 'boolean') {
+        patch.sms_marketing_consent = req.body.sms_marketing_consent;
+    }
+    if (typeof req.body.source === 'string' && req.body.source.trim()) {
+        patch.whatsapp_consent_source = req.body.source.trim().slice(0, 60);
+    }
+
+    const { data, error } = await supabaseAdmin
+        .from('customers')
+        .update(patch)
+        .eq('id', req.customer.id)
+        .select('id, whatsapp_marketing_consent, email_marketing_consent, sms_marketing_consent, whatsapp_opted_out, whatsapp_consent_source, consent_updated_at')
+        .single();
+
+    if (error) return res.status(400).json({ error: error.message });
+    res.json({ consent: data });
+});
+
 export default router;

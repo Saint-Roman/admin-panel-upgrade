@@ -1,19 +1,52 @@
 import { Router } from 'express';
 import { supabaseAdmin } from '../config/supabase.js';
-import { requireAuth } from '../middleware/auth.js';
-import { findAbandonedCarts, cartValue, sendReminder, isReminderConfigured, ABANDON_HOURS } from '../lib/abandonedCarts.js';
+import { requireAuth, requirePermission } from '../middleware/auth.js';
+import {
+  findAbandonedCarts,
+  cartValue,
+  sendReminder,
+  isReminderConfigured,
+  getWhatsAppHealth,
+  runScheduledReminders,
+  ABANDON_HOURS,
+} from '../lib/abandonedCarts.js';
 
 const router = Router();
 
-router.use(requireAuth);
-
-// Idle-time filter for the admin list view (1h / 12h / 24h) — viewing only, doesn't change when
-// the automatic WhatsApp reminder actually fires (still fixed at ABANDON_HOURS, see
-// server/lib/abandonedCarts.js). Anything else in the query param falls back to ABANDON_HOURS.
 const ALLOWED_HOURS = [1, 12, 24];
 
-// List of carts idle for the requested window with no reminder sent yet for the current
-// abandonment episode — see server/lib/abandonedCarts.js for exactly what "abandoned" means here.
+// External cron endpoint (Render Cron / GitHub Actions) authenticated via CRON_SECRET
+router.post('/run-scheduled', async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  const auth = req.headers.authorization || '';
+  if (!secret || auth !== `Bearer ${secret}`) {
+    return res.status(401).json({ error: 'Invalid cron authorization', code: 'UNAUTHORIZED' });
+  }
+  try {
+    const result = await runScheduledReminders();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message, code: 'CRON_RUN_FAILED' });
+  }
+});
+
+router.use(requireAuth, requirePermission('marketing.manage'));
+
+router.get('/health', (req, res) => {
+  res.json(getWhatsAppHealth());
+});
+
+router.get('/logs', async (req, res) => {
+  const { data, error } = await supabaseAdmin
+    .from('whatsapp_message_logs')
+    .select('id, phone, message_type, template_name, status, provider_message_id, error_message, suppression_reason, created_at')
+    .order('created_at', { ascending: false })
+    .limit(50);
+
+  if (error) return res.status(500).json({ error: error.message, code: 'DB_ERROR' });
+  res.json({ logs: data ?? [] });
+});
+
 router.get('/', async (req, res) => {
   const hours = ALLOWED_HOURS.includes(Number(req.query.hours)) ? Number(req.query.hours) : ABANDON_HOURS;
 
@@ -21,6 +54,7 @@ router.get('/', async (req, res) => {
     const carts = await findAbandonedCarts(hours);
     res.json({
       configured: isReminderConfigured(),
+      health: getWhatsAppHealth(),
       hours,
       carts: carts.map((cart) => ({
         id: cart.id,
@@ -50,7 +84,7 @@ router.post('/:id/send-reminder', async (req, res) => {
     .from('carts')
     .select(
       `id, updated_at, notified_at,
-       customer:customers(id, first_name, last_name, name, email, phone),
+       customer:customers(id, first_name, last_name, name, email, phone, whatsapp_opted_out, whatsapp_marketing_consent),
        cart_items(id, quantity, variant:product_variants(id, size, color, price, product:products(id, name, image_url)))`
     )
     .eq('id', req.params.id)

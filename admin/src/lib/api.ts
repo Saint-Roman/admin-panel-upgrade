@@ -2,6 +2,18 @@ import { supabase } from '@/lib/supabaseClient'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api'
 
+export class ApiError extends Error {
+  status: number
+  code?: string
+
+  constructor(message: string, status: number, code?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
 export async function apiFetch(path: string, init: RequestInit = {}) {
   const { data } = await supabase.auth.getSession()
   const token = data.session?.access_token
@@ -17,7 +29,7 @@ export async function apiFetch(path: string, init: RequestInit = {}) {
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error(body.error ?? 'Request failed')
+    throw new ApiError(body.error ?? 'Request failed', res.status, body.code)
   }
 
   if (res.status === 204) return null

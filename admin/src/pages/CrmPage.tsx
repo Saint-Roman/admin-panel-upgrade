@@ -98,7 +98,7 @@ interface CrmProfile {
 
 function StatCard({ label, value, icon: Icon, accent }: { label: string; value: number; icon: typeof Users; accent?: string }) {
   return (
-    <Card className="border-white/10">
+    <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
       <CardContent className="flex items-center justify-between p-4">
         <div>
           <p className="text-xs text-muted-foreground">{label}</p>
@@ -494,7 +494,7 @@ export function CrmPage() {
             <h2 className="mb-3 text-sm font-semibold text-muted-foreground uppercase">Automatic Segments (Live Calculated)</h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {(segData?.auto_segments ?? []).map((seg) => (
-                <Card key={seg.id} className="border-white/10">
+                <Card key={seg.id} className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
                   <CardHeader className="pb-2">
                     <div className="flex items-center justify-between">
                       <CardTitle className="text-sm">{seg.name}</CardTitle>

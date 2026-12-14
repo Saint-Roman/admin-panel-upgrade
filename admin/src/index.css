@@ -48,42 +48,41 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Saint Roman Dark Obsidian & Electric Violet Luxury Theme */
-:root,
-.dark {
-    --background: #0f0f13;
-    --foreground: #f4f4f8;
-    --card: #17171d;
-    --card-foreground: #f4f4f8;
-    --popover: #1c1c24;
-    --popover-foreground: #f4f4f8;
-    --primary: #9d7bff;
-    --primary-foreground: #0f0f13;
-    --secondary: #22222b;
-    --secondary-foreground: #e6e6ef;
-    --muted: #1e1e26;
-    --muted-foreground: #9696a8;
-    --accent: #252531;
-    --accent-foreground: #f4f4f8;
-    --destructive: #f05a7e;
-    --border: rgba(255, 255, 255, 0.08);
-    --input: rgba(255, 255, 255, 0.12);
-    --ring: #9d7bff;
-    --chart-1: #9d7bff;
-    --chart-2: #ec5fa8;
-    --chart-3: #f59e6c;
-    --chart-4: #38bdf8;
-    --chart-5: #34d399;
+/* Saint Roman — Pearl White & Midnight Navy Executive Theme */
+:root {
+    --background: #f6f8fb;
+    --foreground: #0f172a;
+    --card: #ffffff;
+    --card-foreground: #0f172a;
+    --popover: #ffffff;
+    --popover-foreground: #0f172a;
+    --primary: #1e3a8a;
+    --primary-foreground: #ffffff;
+    --secondary: #eef2f7;
+    --secondary-foreground: #1e293b;
+    --muted: #f1f5f9;
+    --muted-foreground: #475569;
+    --accent: #e6edf6;
+    --accent-foreground: #0f172a;
+    --destructive: #dc2626;
+    --border: #e2e8f0;
+    --input: #cbd5e1;
+    --ring: #2563eb;
+    --chart-1: #1e3a8a;
+    --chart-2: #2563eb;
+    --chart-3: #0ea5e9;
+    --chart-4: #0f766e;
+    --chart-5: #6366f1;
     --radius: 0.75rem;
-    --sidebar: #141419;
-    --sidebar-foreground: #c8c8d8;
-    --sidebar-primary: #9d7bff;
-    --sidebar-primary-foreground: #0f0f13;
-    --sidebar-accent: rgba(157, 123, 255, 0.14);
-    --sidebar-accent-foreground: #c4b0ff;
-    --sidebar-border: rgba(255, 255, 255, 0.07);
-    --sidebar-ring: #9d7bff;
-    color-scheme: dark;
+    --sidebar: #0b132b;
+    --sidebar-foreground: #e2e8f0;
+    --sidebar-primary: #60a5fa;
+    --sidebar-primary-foreground: #0b132b;
+    --sidebar-accent: rgba(59, 130, 246, 0.16);
+    --sidebar-accent-foreground: #bfdbfe;
+    --sidebar-border: rgba(226, 232, 240, 0.09);
+    --sidebar-ring: #60a5fa;
+    color-scheme: light;
 }
 
 @layer base {
@@ -92,14 +91,14 @@
   }
 
   body {
-    @apply bg-background text-foreground antialiased selection:bg-primary/25 selection:text-foreground;
+    @apply bg-background text-foreground antialiased selection:bg-primary/15 selection:text-foreground;
   }
 
   html {
     @apply font-sans;
   }
 
-  /* Refined thin dark scrollbars for independent sidebar & main scrolling */
+  /* Refined thin scrollbars for independent sidebar & main scrolling */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -108,10 +107,10 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(71, 85, 105, 0.25);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(157, 123, 255, 0.45);
+    background: rgba(30, 58, 138, 0.5);
   }
 }

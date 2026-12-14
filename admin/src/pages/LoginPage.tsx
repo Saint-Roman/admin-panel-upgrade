@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
-import { Gem } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -31,18 +30,18 @@ export function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-svh items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-sm border-white/10 shadow-2xl">
+    <div className="flex min-h-svh items-center justify-center bg-[radial-gradient(ellipse_at_top,_rgba(30,58,138,0.10),_transparent_60%)] bg-background p-4">
+      <Card className="w-full max-w-sm border-border bg-card shadow-[0_12px_40px_rgba(15,23,42,0.08)]">
         <CardHeader className="items-center text-center">
-          <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary ring-1 ring-primary/30">
-            <Gem className="h-6 w-6" />
+          <div className="mb-2 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0b132b] p-2 shadow-sm ring-1 ring-primary/30">
+            <img src="/favicon.png" alt="Saint Roman Logo" className="h-full w-full object-contain" />
           </div>
-          <CardTitle className="text-xl tracking-wide">SAINT ROMAN</CardTitle>
+          <CardTitle className="text-xl font-semibold tracking-[0.14em] text-foreground">SAINT ROMAN</CardTitle>
           <CardDescription>Sign in with your employee admin account</CardDescription>
         </CardHeader>
         <CardContent>
           {sessionNotice && (
-            <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300">
+            <div className="mb-4 rounded-lg border border-amber-600/30 bg-amber-50 p-3 text-xs text-amber-900">
               {sessionNotice}
             </div>
           )}

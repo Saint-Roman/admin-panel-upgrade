@@ -184,7 +184,7 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
     (results?.orders.length ?? 0) + (results?.products.length ?? 0) + (results?.customers.length ?? 0)
 
   return (
-    <header className="relative flex h-16 shrink-0 items-center justify-between gap-4 border-b border-border bg-card/70 px-4 backdrop-blur-md md:px-6">
+    <header className="relative flex h-16 shrink-0 items-center justify-between gap-4 border-b border-border bg-card/90 px-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-md md:px-6">
       {/* Left: Mobile menu + Modern Global Search */}
       <div className="flex flex-1 items-center gap-3">
         {onOpenMobileMenu && (
@@ -206,15 +206,15 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search orders, SKUs, customers…"
-            className="h-9 rounded-xl border-white/10 bg-secondary/70 pl-9 pr-14 text-sm placeholder:text-muted-foreground/70 focus-visible:border-primary/60"
+            className="h-9 rounded-xl border-border bg-secondary/70 pl-9 pr-14 text-sm placeholder:text-muted-foreground/75 focus-visible:border-primary/60 focus-visible:bg-card"
             aria-label="Global admin search"
           />
-          <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-white/10 bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground sm:inline-block">
+          <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline-block">
             Ctrl K
           </kbd>
 
           {results && (
-            <div className="absolute left-0 top-11 z-50 w-full min-w-[300px] rounded-xl border border-white/10 bg-popover p-2.5 shadow-2xl">
+            <div className="absolute left-0 top-11 z-50 w-full min-w-[300px] rounded-xl border border-border bg-popover p-2.5 shadow-xl">
               {searching && <p className="px-2 py-1.5 text-xs text-muted-foreground">Searching…</p>}
               {!searching && totalMatches === 0 && (
                 <p className="px-2 py-2 text-sm text-muted-foreground">No matching records found.</p>
@@ -300,7 +300,7 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
               if (next) refetch()
             }}
             aria-label="Low-stock notifications"
-            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-secondary/70 text-foreground transition-colors hover:border-primary/50 hover:bg-accent"
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-secondary/60 text-foreground transition-colors hover:border-primary/50 hover:bg-accent"
           >
             <Bell className="h-4 w-4" />
             {unreadCount > 0 && (
@@ -311,7 +311,7 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
           </button>
 
           {open && (
-            <div className="absolute right-0 top-11 z-50 w-96 max-w-[92vw] rounded-xl border border-white/10 bg-popover p-3 shadow-2xl">
+            <div className="absolute right-0 top-11 z-50 w-96 max-w-[92vw] rounded-xl border border-border bg-popover p-3 shadow-xl">
               <div className="mb-2 flex items-center justify-between border-b border-border pb-2">
                 <div>
                   <p className="text-sm font-semibold text-foreground">Low Stock Alerts</p>
@@ -347,8 +347,8 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
                       <div
                         className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                           n.severity === 'critical'
-                            ? 'bg-destructive/15 text-destructive'
-                            : 'bg-amber-500/15 text-amber-400'
+                            ? 'bg-destructive/12 text-destructive'
+                            : 'bg-amber-500/15 text-amber-700'
                         }`}
                       >
                         <AlertTriangle className="h-4 w-4" />
@@ -370,8 +370,8 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
                           <span
                             className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium ${
                               (n.availableStock ?? 0) === 0
-                                ? 'bg-destructive/15 text-destructive'
-                                : 'bg-amber-500/15 text-amber-300'
+                                ? 'bg-destructive/12 text-destructive'
+                                : 'bg-amber-500/15 text-amber-800'
                             }`}
                           >
                             <Package className="h-3 w-3" />
@@ -397,8 +397,8 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
         </div>
 
         {/* User profile pill */}
-        <div className="hidden items-center gap-2.5 rounded-xl border border-white/10 bg-secondary/50 py-1 pl-1.5 pr-3 sm:flex">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/20 text-xs font-semibold text-primary">
+        <div className="hidden items-center gap-2.5 rounded-xl border border-border bg-secondary/50 py-1 pl-1.5 pr-3 sm:flex">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/15 text-xs font-semibold text-primary">
             {initials}
           </div>
           <div className="flex flex-col leading-tight">
@@ -411,7 +411,7 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
           variant="ghost"
           size="sm"
           onClick={() => signOut()}
-          className="h-9 rounded-xl border border-white/10 bg-secondary/50 px-2.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+          className="h-9 rounded-xl border border-border bg-secondary/50 px-2.5 text-muted-foreground hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
           title="Sign out"
         >
           <LogOut className="h-4 w-4" />

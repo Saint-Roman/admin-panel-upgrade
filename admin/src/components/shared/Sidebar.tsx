@@ -6,7 +6,7 @@ import {
   Wallet, Newspaper, HelpCircle, Tag, BarChart3, Warehouse, LifeBuoy,
   ScrollText, Image, ImagePlus, UserCog, Megaphone, LineChart, Truck,
   Contact, Sparkles, Settings, Barcode, Quote, ShoppingCart, Mail, X,
-  PanelLeftClose, PanelLeftOpen, Gem, MessageSquare, Eye, Heart, MessageSquareQuote
+  PanelLeftClose, PanelLeftOpen, MessageSquare, Eye, Heart, MessageSquareQuote
 } from 'lucide-react'
 
 interface NavItem {
@@ -110,24 +110,30 @@ export function Sidebar({
           isCompact ? 'justify-center px-2' : 'justify-between px-4'
         )}
       >
-        <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary ring-1 ring-primary/30">
-            <Gem className="h-5 w-5" />
+        <NavLink to="/" className="flex items-center gap-2.5 overflow-hidden">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] p-1 ring-1 ring-white/15">
+            <img
+              src="/favicon.png"
+              alt="Saint Roman Logo"
+              className="h-full w-full object-contain"
+            />
           </div>
           {!isCompact && (
             <div className="flex flex-col leading-tight">
-              <span className="truncate text-sm font-semibold tracking-wide text-foreground">
+              <span className="truncate text-sm font-semibold tracking-[0.14em] text-sidebar-foreground">
                 SAINT ROMAN
               </span>
-              <span className="text-[11px] text-muted-foreground">Commerce Admin</span>
+              <span className="text-[10px] tracking-wider text-sidebar-foreground/55 uppercase">
+                Admin Dashboard
+              </span>
             </div>
           )}
-        </div>
+        </NavLink>
         {isMobile && onClose && (
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-lg p-1.5 text-sidebar-foreground/70 hover:bg-white/10 hover:text-sidebar-foreground"
             aria-label="Close navigation menu"
           >
             <X className="h-5 w-5" />
@@ -140,7 +146,7 @@ export function Sidebar({
         {visibleGroups.map((group) => (
           <div key={group.title} className="flex flex-col gap-1">
             {!isCompact && (
-              <p className="px-3 pb-1 text-[10px] font-semibold tracking-wider text-muted-foreground/75 uppercase">
+              <p className="px-3 pb-1 text-[10px] font-semibold tracking-[0.12em] text-sidebar-foreground/45 uppercase">
                 {group.title}
               </p>
             )}
@@ -156,8 +162,8 @@ export function Sidebar({
                     'group relative flex shrink-0 items-center rounded-xl text-sm transition-all duration-150',
                     isCompact ? 'h-10 justify-center px-0' : 'gap-3 px-3 py-2',
                     isActive
-                      ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs ring-1 ring-primary/25'
-                      : 'text-sidebar-foreground/80 hover:bg-white/[0.04] hover:text-foreground'
+                      ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs ring-1 ring-sidebar-primary/30'
+                      : 'text-sidebar-foreground/75 hover:bg-white/[0.06] hover:text-sidebar-foreground'
                   )
                 }
               >
@@ -166,7 +172,7 @@ export function Sidebar({
                     <Icon
                       className={cn(
                         'h-4 w-4 shrink-0 transition-colors',
-                        isActive ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'
+                        isActive ? 'text-sidebar-primary' : 'text-sidebar-foreground/55 group-hover:text-sidebar-foreground'
                       )}
                     />
                     {!isCompact && <span className="truncate">{label}</span>}
@@ -186,7 +192,7 @@ export function Sidebar({
             onClick={onToggleCollapse}
             title={isCompact ? 'Expand sidebar' : 'Collapse sidebar'}
             className={cn(
-              'flex w-full items-center rounded-xl py-2 text-xs text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground',
+              'flex w-full items-center rounded-xl py-2 text-xs text-sidebar-foreground/65 transition-colors hover:bg-white/[0.06] hover:text-sidebar-foreground',
               isCompact ? 'justify-center px-0' : 'gap-2.5 px-3'
             )}
           >

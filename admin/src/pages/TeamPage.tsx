@@ -146,7 +146,7 @@ function formatDuration(sec: number | null) {
 
 function StatTile({ label, value, icon: Icon, accent }: { label: string; value: number; icon: typeof Users; accent?: string }) {
   return (
-    <Card className="border-white/10">
+    <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
       <CardContent className="flex items-center justify-between p-4">
         <div>
           <p className="text-xs font-medium text-muted-foreground">{label}</p>
@@ -669,7 +669,7 @@ export function TeamPage() {
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {(teamsData?.teams ?? []).map((t) => (
-              <Card key={t.id} className="border-white/10">
+              <Card key={t.id} className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
                 <CardHeader className="pb-2">
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -929,7 +929,7 @@ export function TeamPage() {
           {createdCreds ? (
             <div className="flex flex-col gap-4 py-2 text-sm">
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
-                <p className="font-semibold text-emerald-300">Employee account created securely</p>
+                <p className="font-semibold text-emerald-700">Employee account created securely</p>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {createdCreds.emailSent
                     ? 'An onboarding email was sent. Share this one-time temporary password securely — the employee will be required to set their own password on first login.'

@@ -234,7 +234,7 @@ export function CommunicationsPage() {
       {/* Provider Status Strip */}
       {data && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Card className="border-white/10">
+          <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -260,7 +260,7 @@ export function CommunicationsPage() {
             </CardContent>
           </Card>
 
-          <Card className="border-white/10">
+          <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -301,7 +301,7 @@ export function CommunicationsPage() {
       {/* ─── TAB 1: WHATSAPP CAMPAIGNS & SETTINGS ─── */}
       {tab === 'whatsapp' && data && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <Card className="border-white/10">
+          <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
             <CardHeader>
               <CardTitle className="text-base">Send Promotional WhatsApp Campaign</CardTitle>
               <CardDescription>
@@ -338,7 +338,7 @@ export function CommunicationsPage() {
             </CardContent>
           </Card>
 
-          <Card className="border-white/10">
+          <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Settings2 className="h-4 w-4 text-primary" /> WhatsApp Automation Settings
@@ -445,7 +445,7 @@ export function CommunicationsPage() {
       {/* ─── TAB 3: EMAIL TEMPLATES & BROADCAST ─── */}
       {tab === 'email' && data && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <Card className="border-white/10">
+          <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
             <CardHeader>
               <CardTitle className="text-base">Send Branded Email / Newsletter</CardTitle>
               <CardDescription>Automatically skips unsubscribed addresses and logs every delivery attempt.</CardDescription>
@@ -503,7 +503,7 @@ export function CommunicationsPage() {
             </CardContent>
           </Card>
 
-          <Card className="border-white/10">
+          <Card className="border-border shadow-[0_1px_3px_rgba(28,25,23,0.04)]">
             <CardHeader>
               <CardTitle className="text-base">Saint Roman Email Templates</CardTitle>
               <CardDescription>Click any template to load it into the composer.</CardDescription>

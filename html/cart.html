@@ -602,6 +602,15 @@
                             <!-- Product item List End -->
                         </div>
                         <!-- Interested Products Box End -->
+
+                        <!-- Recently Viewed Products Box Start -->
+                        <div class="interested-products-box" id="recently-viewed-section" style="display:none;margin-top:40px;">
+                            <div class="interested-products-box-title wow fadeInUp">
+                                <h2>Recently Viewed:</h2>
+                            </div>
+                            <div class="product-item-boxes" id="recently-viewed-list"></div>
+                        </div>
+                        <!-- Recently Viewed Products Box End -->
                     </div>
                     <!-- Cart Content Box End -->
                 </div>
@@ -986,8 +995,73 @@
                     .catch(function () { section.style.display = 'none'; });
             }
 
+            function loadRecentlyViewed() {
+                var section = document.getElementById('recently-viewed-section');
+                var list = document.getElementById('recently-viewed-list');
+                if (!section || !list) return;
+
+                var rvApiBase = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+                    ? 'http://localhost:4000/api/public'
+                    : 'https://saint-roman-main.onrender.com/api/public';
+
+                var visitorId = '';
+                try {
+                    visitorId = localStorage.getItem('saint_roman_visitor_id') || '';
+                } catch (e) {
+                    visitorId = '';
+                }
+
+                var sessionPromise = (typeof SaintRomanAuth !== 'undefined' && SaintRomanAuth.getSession)
+                    ? SaintRomanAuth.getSession().catch(function () { return null; })
+                    : Promise.resolve(null);
+
+                sessionPromise.then(function (session) {
+                    if (!session && !visitorId) return;
+                    var headers = {};
+                    if (session && session.access_token) {
+                        headers.Authorization = 'Bearer ' + session.access_token;
+                    }
+                    var qs = visitorId ? ('?visitor_id=' + encodeURIComponent(visitorId)) : '';
+                    return fetch(rvApiBase + '/recently-viewed' + qs, { headers: headers })
+                        .then(function (res) { return res.ok ? res.json() : { items: [] }; })
+                        .then(function (rvData) {
+                            var items = (rvData && rvData.items) || [];
+                            if (!rvData || rvData.enabled === false || items.length === 0) {
+                                section.style.display = 'none';
+                                return;
+                            }
+                            list.innerHTML = items.map(function (p) {
+                                var href = '/product/' + encodeURIComponent(p.slug);
+                                var priceHtml = EllroaCurrency.format(p.base_price);
+                                if (p.compare_at_price && p.compare_at_price > p.base_price) {
+                                    priceHtml += ' <span>' + EllroaCurrency.format(p.compare_at_price) + '</span>';
+                                }
+                                return (
+                                    '<div class="product-item">' +
+                                    '  <div class="product-item-header">' +
+                                    '    <div class="product-item-image">' +
+                                    '      <a href="' + href + '"><figure><img src="' + esc(p.image_url || 'images/product-image-1.png') + '" alt="' + esc(p.name || '') + '"></figure></a>' +
+                                    '    </div>' +
+                                    '  </div>' +
+                                    '  <div class="product-item-body">' +
+                                    '    <div class="product-item-content">' +
+                                    '      <h2 class="product-item-title"><a href="' + href + '">' + esc(p.name) + '</a></h2>' +
+                                    '    </div>' +
+                                    '    <div class="product-item-price"><h3>' + priceHtml + '</h3></div>' +
+                                    '  </div>' +
+                                    '</div>'
+                                );
+                            }).join('');
+                            section.style.display = '';
+                        });
+                }).catch(function () {
+                    section.style.display = 'none';
+                });
+            }
+
             render();
             loadInterestedProducts();
+            loadRecentlyViewed();
         })();
     </script>
     <script src="js/newsletter.js"></script>

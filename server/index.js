@@ -36,6 +36,10 @@ import abandonedCartsRoutes from './routes/abandonedCarts.js';
 import newsletterRoutes from './routes/newsletter.js';
 // Member 1 routes
 import paymentsRoutes from './routes/payments.js';
+// Member 2 routes
+import procurementRoutes from './routes/procurement.js';
+import recentlyViewedRoutes from './routes/recentlyViewed.js';
+import wishlistRoutes, { wishlistMergeRouter } from './routes/wishlist.js';
 import { runScheduledReminders } from './lib/abandonedCarts.js';
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -110,6 +114,12 @@ app.use('/api/abandoned-carts', abandonedCartsRoutes);
 app.use('/api/newsletter', newsletterRoutes);
 // Member 1 routes
 app.use('/api/payments', paymentsRoutes);
+
+// Member 2 routes (Catalogue / Procurement / Recently Viewed / Wishlist)
+app.use('/api/procurement', procurementRoutes);
+app.use('/api/recently-viewed', recentlyViewedRoutes);
+app.use('/api/wishlist', wishlistRoutes);
+app.use('/api/customer/wishlist/merge', wishlistMergeRouter);
 app.use((err, req, res, next) => {
   console.error(err);
   if (err.type === 'entity.too.large') {

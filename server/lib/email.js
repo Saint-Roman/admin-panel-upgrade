@@ -1,8 +1,8 @@
 import { supabaseAdmin } from '../config/supabase.js';
 
 // Shared Email Service (Person 3 -> All Modules)
-// Supports Resend HTTP API out of the box, logs every attempt to `email_logs`,
-// and fails honestly when credentials are not configured.
+// Supports Brevo (Sendinblue) and Resend HTTP APIs out of the box, logs every attempt
+// to `email_logs`, and fails honestly when credentials are not configured.
 
 export const EMAIL_TEMPLATES = [
   {
@@ -81,9 +81,29 @@ export function renderBrandedEmailHtml({ subject, body }) {
 </html>`;
 }
 
+function parseFromAddress(fromStr) {
+  const raw = String(fromStr || '').trim();
+  const match = raw.match(/^(?:"?([^"]*)"?\s*)?<([^>]+)>$/);
+  if (match) {
+    return { name: (match[1] || 'Saint Roman').trim(), email: match[2].trim() };
+  }
+  return { name: 'Saint Roman', email: raw };
+}
+
 export function getEmailConfigStatus() {
-  const provider = (process.env.EMAIL_PROVIDER || 'resend').toLowerCase();
+  const explicitProvider = (process.env.EMAIL_PROVIDER || '').toLowerCase();
+  const provider = explicitProvider || (process.env.BREVO_API_KEY ? 'brevo' : 'resend');
   const from = process.env.EMAIL_FROM || '';
+
+  if (provider === 'brevo') {
+    const configured = Boolean(process.env.BREVO_API_KEY && from);
+    return {
+      provider: 'brevo',
+      configured,
+      status: configured ? 'connected' : 'not_configured',
+      from: from || null,
+    };
+  }
   if (provider === 'resend') {
     const configured = Boolean(process.env.RESEND_API_KEY && from);
     return {
@@ -108,8 +128,56 @@ export async function testEmailConnection() {
     return {
       ok: false,
       status: 'not_configured',
-      error: 'Email provider is not configured. Set RESEND_API_KEY and EMAIL_FROM in server/.env.',
+      error: 'Email provider is not configured. Set BREVO_API_KEY (or RESEND_API_KEY) and EMAIL_FROM in server/.env.',
     };
+  }
+  if (status.provider === 'brevo') {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/account', {
+        headers: {
+          'api-key': process.env.BREVO_API_KEY,
+          accept: 'application/json',
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return {
+          ok: true,
+          status: 'connected',
+          provider: 'brevo',
+          accountEmail: data?.email || null,
+          companyName: data?.companyName || null,
+          from: status.from,
+        };
+      }
+      // Scoped transactional-only Brevo API keys return 403 on /v3/account;
+      // verify against /v3/smtp/email with an empty payload (returns 400 if authorized, 401/403 if not).
+      if (res.status === 403) {
+        const probe = await fetch('https://api.brevo.com/v3/smtp/email', {
+          method: 'POST',
+          headers: {
+            'api-key': process.env.BREVO_API_KEY,
+            'Content-Type': 'application/json',
+            accept: 'application/json',
+          },
+          body: JSON.stringify({}),
+        });
+        if (probe.status === 400) {
+          return {
+            ok: true,
+            status: 'connected',
+            provider: 'brevo',
+            scope: 'transactional_smtp',
+            from: status.from,
+          };
+        }
+        const probeData = await probe.json().catch(() => ({}));
+        return { ok: false, status: 'error', error: probeData?.message || `Brevo SMTP returned HTTP ${probe.status}` };
+      }
+      return { ok: false, status: 'error', error: data?.message || `Brevo returned HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, status: 'error', error: err.message };
+    }
   }
   if (status.provider === 'resend') {
     try {
@@ -165,6 +233,39 @@ export async function sendEmail({
   }
 
   try {
+    const renderedHtml = html || renderBrandedEmailHtml({ subject, body: text });
+
+    if (status.provider === 'brevo') {
+      const sender = parseFromAddress(status.from);
+      const recipients = (Array.isArray(to) ? to : [to]).map((addr) =>
+        typeof addr === 'string' ? { email: addr.trim() } : addr
+      );
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': process.env.BREVO_API_KEY,
+          'Content-Type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender,
+          to: recipients,
+          subject,
+          htmlContent: renderedHtml,
+          ...(text ? { textContent: text } : {}),
+          tags: [category],
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const errorMsg = data?.message || `Brevo returned HTTP ${response.status}`;
+        await recordEmailLog({ recipient: to, subject, category, campaignName, templateKey, status: 'failed', errorMessage: errorMsg });
+        return { sent: false, skipped: false, error: errorMsg };
+      }
+      await recordEmailLog({ recipient: to, subject, category, campaignName, templateKey, status: 'sent', providerMessageId: data.messageId || null });
+      return { sent: true, id: data.messageId || null };
+    }
+
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -175,7 +276,7 @@ export async function sendEmail({
         from: status.from,
         to: Array.isArray(to) ? to : [to],
         subject,
-        html: html || renderBrandedEmailHtml({ subject, body: text }),
+        html: renderedHtml,
         ...(text ? { text } : {}),
         tags: [{ name: 'category', value: category }],
       }),

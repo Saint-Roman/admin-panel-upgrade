@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { hasPermission, requireAuth, requirePermission } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { loadCustomersWithStats, maskEmail, maskPhone } from '../lib/customerStats.js';
@@ -143,63 +143,75 @@ router.post('/merge', requireAuth, requirePermission('customers.edit'), validate
     return res.status(400).json({ error: 'Source and target customers must be different', code: 'VALIDATION_ERROR' });
   }
 
-  const [{ data: source }, { data: target }] = await Promise.all([
-    supabaseAdmin.from('customers').select('*').eq('id', source_id).maybeSingle(),
-    supabaseAdmin.from('customers').select('*').eq('id', target_id).maybeSingle(),
-  ]);
+  try {
+    const [sourceRes, targetRes] = await Promise.all([
+      query('SELECT * FROM customers WHERE id = $1 LIMIT 1', [source_id]),
+      query('SELECT * FROM customers WHERE id = $1 LIMIT 1', [target_id]),
+    ]);
+    const source = sourceRes.rows[0] ?? null;
+    const target = targetRes.rows[0] ?? null;
 
-  if (!source || !target) {
-    return res.status(404).json({ error: 'Source or target customer not found', code: 'NOT_FOUND' });
-  }
+    if (!source || !target) {
+      return res.status(404).json({ error: 'Source or target customer not found', code: 'NOT_FOUND' });
+    }
 
-  // Reassign relational references to preserve full history
-  await Promise.all([
-    supabaseAdmin.from('orders').update({ customer_id: target_id }).eq('customer_id', source_id),
-    supabaseAdmin.from('support_tickets').update({ customer_id: target_id }).eq('customer_id', source_id),
-    supabaseAdmin.from('carts').update({ customer_id: target_id }).eq('customer_id', source_id),
-  ]);
+    // Reassign relational references to preserve full history
+    await Promise.all([
+      query('UPDATE orders SET customer_id = $1 WHERE customer_id = $2', [target_id, source_id]),
+      query('UPDATE support_tickets SET customer_id = $1 WHERE customer_id = $2', [target_id, source_id]),
+      query('UPDATE carts SET customer_id = $1 WHERE customer_id = $2', [target_id, source_id]).catch(() => {}),
+    ]);
 
-  // Fill any blank contact fields on target from source
-  const targetPatch = {
-    email: target.email || source.email || null,
-    phone: target.phone || source.phone || null,
-    notes: [target.notes, source.notes ? `[Merged from ${source.name}]: ${source.notes}` : null]
-      .filter(Boolean)
-      .join('\n') || null,
-    updated_at: new Date().toISOString(),
-  };
+    // Fill any blank contact fields on target from source
+    const targetPatch = {
+      email: target.email || source.email || null,
+      phone: target.phone || source.phone || null,
+      notes: [target.notes, source.notes ? `[Merged from ${source.name}]: ${source.notes}` : null]
+        .filter(Boolean)
+        .join('\n') || null,
+      updated_at: new Date().toISOString(),
+    };
 
-  await supabaseAdmin.from('customers').update(targetPatch).eq('id', target_id);
+    await query(
+      `UPDATE customers
+       SET email = $1, phone = $2, notes = $3, updated_at = $4
+       WHERE id = $5`,
+      [targetPatch.email, targetPatch.phone, targetPatch.notes, targetPatch.updated_at, target_id]
+    );
 
-  await supabaseAdmin
-    .from('customer_merge_logs')
-    .insert({
-      source_customer_id: source_id,
-      target_customer_id: target_id,
-      source_snapshot: source,
-      merged_by: req.user.email,
+    try {
+      await query(
+        `INSERT INTO customer_merge_logs (
+           source_customer_id, target_customer_id, source_snapshot, merged_by, reason
+         ) VALUES ($1, $2, $3::jsonb, $4, $5)`,
+        [source_id, target_id, JSON.stringify(source), req.user.email, reason]
+      );
+    } catch {
+      // best-effort merge log
+    }
+
+    try {
+      await query('DELETE FROM customers WHERE id = $1', [source_id]);
+    } catch (deleteErr) {
+      return res.status(500).json({ error: deleteErr.message, code: 'MERGE_DELETE_FAILED' });
+    }
+
+    await logAudit({
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'customer_merged',
+      entityType: 'customer',
+      entityId: target_id,
+      before: { source, target },
+      after: { target_id, ...targetPatch },
       reason,
-    })
-    .catch(() => {});
+      ip: req.ip,
+    });
 
-  const { error: deleteErr } = await supabaseAdmin.from('customers').delete().eq('id', source_id);
-  if (deleteErr) {
-    return res.status(500).json({ error: deleteErr.message, code: 'MERGE_DELETE_FAILED' });
+    res.json({ merged: true, target_id, removed_source_id: source_id });
+  } catch (err) {
+    res.status(500).json({ error: err.message, code: 'DB_ERROR' });
   }
-
-  await logAudit({
-    actorEmail: req.user.email,
-    actorRole: req.user.role,
-    action: 'customer_merged',
-    entityType: 'customer',
-    entityId: target_id,
-    before: { source, target },
-    after: { target_id, ...targetPatch },
-    reason,
-    ip: req.ip,
-  });
-
-  res.json({ merged: true, target_id, removed_source_id: source_id });
 });
 
 // Unified Customer 360 & Purchase History (with line-level order_items grouped by Order ID)
@@ -207,64 +219,107 @@ router.get('/:id/360', requireAuth, requirePermission('customers.view'), async (
   const maskPii = !hasPermission(req.user, 'customers.view_pii');
   const id = req.params.id;
 
-  const [{ data: customer, error }, { data: orders }, { data: tickets }] = await Promise.all([
-    supabaseAdmin.from('customers').select('*').eq('id', id).maybeSingle(),
-    supabaseAdmin
-      .from('orders')
-      .select(`
-        id, order_number, status, payment_status, payment_method, subtotal, discount_amount,
-        shipping_fee, total, created_at,
-        order_items(id, variant_id, product_name, variant_label, quantity, unit_price, line_total,
-          product_variants(product_id, sku))
-      `)
-      .eq('customer_id', id)
-      .order('created_at', { ascending: false })
-      .limit(100),
-    supabaseAdmin
-      .from('support_tickets')
-      .select('id, ticket_number, subject, status, priority, created_at')
-      .eq('customer_id', id)
-      .order('created_at', { ascending: false })
-      .limit(25),
-  ]);
+  try {
+    const [custRes, ordersRes, ticketsRes] = await Promise.all([
+      query('SELECT * FROM customers WHERE id = $1 LIMIT 1', [id]),
+      query(
+        `SELECT id, order_number, status, payment_status, payment_method, subtotal, discount_amount,
+                shipping_fee, total, created_at
+         FROM orders
+         WHERE customer_id = $1
+         ORDER BY created_at DESC
+         LIMIT 100`,
+        [id]
+      ),
+      query(
+        `SELECT id, ticket_number, subject, status, priority, created_at
+         FROM support_tickets
+         WHERE customer_id = $1
+         ORDER BY created_at DESC
+         LIMIT 25`,
+        [id]
+      ),
+    ]);
 
-  if (error) return res.status(500).json({ error: error.message, code: 'DB_ERROR' });
-  if (!customer) return res.status(404).json({ error: 'Customer not found', code: 'NOT_FOUND' });
+    const customer = custRes.rows[0] ?? null;
+    if (!customer) return res.status(404).json({ error: 'Customer not found', code: 'NOT_FOUND' });
 
-  const orderList = (orders ?? []).map((o) => ({
-    ...o,
-    items: (o.order_items ?? []).map((item) => ({
-      id: item.id,
-      order_id: o.id,
-      order_number: o.order_number,
-      order_date: o.created_at,
-      product_id: item.product_variants?.product_id || item.variant_id || item.id,
-      sku: item.product_variants?.sku || null,
-      product_name: item.product_name,
-      variant_label: item.variant_label,
-      unit_price: Number(item.unit_price || 0),
-      quantity: Number(item.quantity || 0),
-      line_total: Number(item.line_total ?? Number(item.unit_price || 0) * Number(item.quantity || 0)),
-    })),
-  }));
+    const orders = ordersRes.rows ?? [];
+    const tickets = ticketsRes.rows ?? [];
+    const orderIds = orders.map((o) => o.id);
 
-  const orderIds = orderList.map((o) => o.id);
-  const { data: returns } =
-    orderIds.length > 0
-      ? await supabaseAdmin.from('returns').select('*').in('order_id', orderIds).order('created_at', { ascending: false })
-      : { data: [] };
+    const [itemsRes, returnsRes] =
+      orderIds.length > 0
+        ? await Promise.all([
+            query(
+              `SELECT oi.id, oi.order_id, oi.variant_id, oi.product_name, oi.variant_label,
+                      oi.quantity, oi.unit_price, oi.line_total,
+                      pv.product_id AS pv_product_id, pv.sku AS pv_sku
+               FROM order_items oi
+               LEFT JOIN product_variants pv ON pv.id = oi.variant_id
+               WHERE oi.order_id = ANY($1)`,
+              [orderIds]
+            ),
+            query(
+              'SELECT * FROM returns WHERE order_id = ANY($1) ORDER BY created_at DESC',
+              [orderIds]
+            ),
+          ])
+        : [{ rows: [] }, { rows: [] }];
 
-  const safeCustomer = maskPii
-    ? { ...customer, email: maskEmail(customer.email), phone: maskPhone(customer.phone) }
-    : customer;
+    const itemsByOrder = new Map();
+    for (const row of itemsRes.rows ?? []) {
+      if (!itemsByOrder.has(row.order_id)) itemsByOrder.set(row.order_id, []);
+      itemsByOrder.get(row.order_id).push({
+        id: row.id,
+        variant_id: row.variant_id,
+        product_name: row.product_name,
+        variant_label: row.variant_label,
+        quantity: row.quantity,
+        unit_price: row.unit_price,
+        line_total: row.line_total,
+        product_variants:
+          row.pv_product_id !== null || row.pv_sku !== null
+            ? { product_id: row.pv_product_id, sku: row.pv_sku }
+            : null,
+      });
+    }
 
-  res.json({
-    customer: safeCustomer,
-    orders: orderList,
-    returns: returns ?? [],
-    tickets: tickets ?? [],
-    pii_masked: maskPii,
-  });
+    const orderList = orders.map((o) => {
+      const orderItems = itemsByOrder.get(o.id) ?? [];
+      return {
+        ...o,
+        order_items: orderItems,
+        items: orderItems.map((item) => ({
+          id: item.id,
+          order_id: o.id,
+          order_number: o.order_number,
+          order_date: o.created_at,
+          product_id: item.product_variants?.product_id || item.variant_id || item.id,
+          sku: item.product_variants?.sku || null,
+          product_name: item.product_name,
+          variant_label: item.variant_label,
+          unit_price: Number(item.unit_price || 0),
+          quantity: Number(item.quantity || 0),
+          line_total: Number(item.line_total ?? Number(item.unit_price || 0) * Number(item.quantity || 0)),
+        })),
+      };
+    });
+
+    const safeCustomer = maskPii
+      ? { ...customer, email: maskEmail(customer.email), phone: maskPhone(customer.phone) }
+      : customer;
+
+    res.json({
+      customer: safeCustomer,
+      orders: orderList,
+      returns: returnsRes.rows ?? [],
+      tickets,
+      pii_masked: maskPii,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message, code: 'DB_ERROR' });
+  }
 });
 
 // Channel-specific consent update
@@ -275,46 +330,60 @@ router.put('/:id/consent', requireAuth, requirePermission('customers.edit'), val
     updated_at: new Date().toISOString(),
   };
 
-  const { data, error } = await supabaseAdmin
-    .from('customers')
-    .update(patch)
-    .eq('id', req.params.id)
-    .select()
-    .single();
+  const setClauses = [];
+  const params = [];
+  for (const [col, val] of Object.entries(patch)) {
+    params.push(val);
+    setClauses.push(`${col} = $${params.length}`);
+  }
+  params.push(req.params.id);
 
-  if (error) return res.status(400).json({ error: error.message, code: 'CONSENT_UPDATE_FAILED' });
+  try {
+    const { rows } = await query(
+      `UPDATE customers
+       SET ${setClauses.join(', ')}
+       WHERE id = $${params.length}
+       RETURNING *`,
+      params
+    );
+    const data = rows[0];
+    if (!data) return res.status(400).json({ error: 'Customer not found', code: 'CONSENT_UPDATE_FAILED' });
 
-  await logAudit({
-    actorEmail: req.user.email,
-    actorRole: req.user.role,
-    action: 'customer_consent_updated',
-    entityType: 'customer',
-    entityId: req.params.id,
-    after: req.body,
-    ip: req.ip,
-  });
+    await logAudit({
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'customer_consent_updated',
+      entityType: 'customer',
+      entityId: req.params.id,
+      after: req.body,
+      ip: req.ip,
+    });
 
-  res.json({ customer: data });
+    res.json({ customer: data });
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'CONSENT_UPDATE_FAILED' });
+  }
 });
 
 router.post('/', requireAuth, requirePermission('customers.edit'), validateBody(customerCreateSchema), async (req, res) => {
   const { name, email, phone, notes } = req.body;
   const normalizedEmail = email ? email.toLowerCase() : null;
 
-  const { data, error } = await supabaseAdmin
-    .from('customers')
-    .insert({ name, email: normalizedEmail, phone: phone || null, notes: notes || null })
-    .select()
-    .single();
-
-  if (error) {
-    const isDuplicate = error.message?.toLowerCase().includes('duplicate');
+  try {
+    const { rows } = await query(
+      `INSERT INTO customers (name, email, phone, notes)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [name, normalizedEmail, phone || null, notes || null]
+    );
+    res.status(201).json({ customer: { ...rows[0], order_count: 0, lifetime_value: 0 } });
+  } catch (error) {
+    const isDuplicate = error.code === '23505' || error.message?.toLowerCase().includes('duplicate');
     return res.status(isDuplicate ? 409 : 400).json({
       error: isDuplicate ? 'A customer with this email already exists' : error.message,
       code: isDuplicate ? 'DUPLICATE_CUSTOMER' : 'DB_ERROR',
     });
   }
-  res.status(201).json({ customer: { ...data, order_count: 0, lifetime_value: 0 } });
 });
 
 router.put('/:id', requireAuth, requirePermission('customers.edit'), validateBody(customerUpdateSchema), async (req, res) => {
@@ -325,14 +394,35 @@ router.put('/:id', requireAuth, requirePermission('customers.edit'), validateBod
   if (phone !== undefined) patch.phone = phone || null;
   if (notes !== undefined) patch.notes = notes;
 
-  const { data, error } = await supabaseAdmin.from('customers').update(patch).eq('id', req.params.id).select().single();
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
-  res.json({ customer: data });
+  const setClauses = [];
+  const params = [];
+  for (const [col, val] of Object.entries(patch)) {
+    params.push(val);
+    setClauses.push(`${col} = $${params.length}`);
+  }
+  params.push(req.params.id);
+
+  try {
+    const { rows } = await query(
+      `UPDATE customers
+       SET ${setClauses.join(', ')}
+       WHERE id = $${params.length}
+       RETURNING *`,
+      params
+    );
+    if (!rows[0]) return res.status(400).json({ error: 'Customer not found', code: 'DB_ERROR' });
+    res.json({ customer: rows[0] });
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
 });
 
 router.delete('/:id', requireAuth, requirePermission('customers.edit'), async (req, res) => {
-  const { error } = await supabaseAdmin.from('customers').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  try {
+    await query('DELETE FROM customers WHERE id = $1', [req.params.id]);
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
   await logAudit({
     actorEmail: req.user.email,
     actorRole: req.user.role,

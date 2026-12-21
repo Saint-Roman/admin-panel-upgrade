@@ -46,6 +46,7 @@ import wishlistRoutes, { wishlistMergeRouter } from './routes/wishlist.js';
 import searchRoutes from './routes/search.js';
 import communicationsRoutes from './routes/communications.js';
 import { runScheduledReminders } from './lib/abandonedCarts.js';
+import { checkDbHealth } from './config/db.js';
 const app = express();
 const PORT = process.env.PORT || 4000;
 const CORS_ORIGIN = (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',');
@@ -64,15 +65,18 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 
-app.use(cors({
+const corsOptions = {
   origin: function (origin, callback) {
     if (!origin) return callback(null, true);
-    if (!isProduction && /^https?:\/\/localhost(:\d+)?$/.test(origin)) return callback(null, true);
+    if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return callback(null, true);
     if (/^https:\/\/saint-roman[a-z0-9-]*\.onrender\.com$/.test(origin)) return callback(null, true);
     if (CORS_ORIGIN.includes(origin)) return callback(null, true);
     callback(new Error('Not allowed by CORS'));
-  }
-}));
+  },
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Keep global JSON payload tight (1mb) while capturing req.rawBody for webhook HMAC verification.
 // Base64 image uploads on /api/upload get a dedicated 25mb parser below.
@@ -82,6 +86,14 @@ app.use(express.json({ limit: '1mb', verify: captureRawBody }));
 
 app.use('/api', apiLimiter);
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+app.get('/api/health/db', async (req, res) => {
+  const health = await checkDbHealth();
+  res.status(health.ok ? 200 : 503).json({
+    status: health.ok ? 'ok' : 'degraded',
+    database: health.ok ? 'connected' : 'unreachable',
+    ...(health.ok ? {} : { error: health.error }),
+  });
+});
 
 app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/settings', settingsRoutes);

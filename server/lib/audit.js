@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 
 // Fire-and-forget — an audit log failure should never break the actual action it's logging.
 export async function logAudit({
@@ -23,13 +23,18 @@ export async function logAudit({
       ...(ip ? { ip } : {}),
     };
 
-    await supabaseAdmin.from('audit_logs').insert({
-      actor_email: actorEmail || null,
-      action,
-      entity_type: entityType,
-      entity_id: entityId != null ? String(entityId) : null,
-      details: Object.keys(mergedDetails).length > 0 ? mergedDetails : null,
-    });
+    const detailsJson = Object.keys(mergedDetails).length > 0 ? JSON.stringify(mergedDetails) : null;
+    await query(
+      `INSERT INTO audit_logs (actor_email, action, entity_type, entity_id, details)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [
+        actorEmail || null,
+        action,
+        entityType,
+        entityId != null ? String(entityId) : null,
+        detailsJson,
+      ]
+    );
   } catch {
     // swallow — logging must never break the underlying request
   }

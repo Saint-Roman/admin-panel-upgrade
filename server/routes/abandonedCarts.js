@@ -1,11 +1,13 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import {
   findAbandonedCarts,
   cartValue,
   sendReminder,
   isReminderConfigured,
+  isAnyReminderChannelConfigured,
+  getAbandonedCartSettings,
   getWhatsAppHealth,
   runScheduledReminders,
   ABANDON_HOURS,
@@ -32,29 +34,36 @@ router.post('/run-scheduled', async (req, res) => {
 
 router.use(requireAuth, requirePermission('marketing.manage'));
 
-router.get('/health', (req, res) => {
-  res.json(getWhatsAppHealth());
+router.get('/health', async (req, res) => {
+  const settings = await getAbandonedCartSettings();
+  res.json(getWhatsAppHealth(settings));
 });
 
 router.get('/logs', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('whatsapp_message_logs')
-    .select('id, phone, message_type, template_name, status, provider_message_id, error_message, suppression_reason, created_at')
-    .order('created_at', { ascending: false })
-    .limit(50);
-
-  if (error) return res.status(500).json({ error: error.message, code: 'DB_ERROR' });
-  res.json({ logs: data ?? [] });
+  try {
+    const { rows } = await query(
+      `SELECT id, phone, message_type, template_name, status, provider_message_id, error_message, suppression_reason, created_at
+       FROM whatsapp_message_logs
+       ORDER BY created_at DESC
+       LIMIT 50`
+    );
+    res.json({ logs: rows ?? [] });
+  } catch (err) {
+    return res.status(500).json({ error: err.message, code: 'DB_ERROR' });
+  }
 });
 
 router.get('/', async (req, res) => {
-  const hours = ALLOWED_HOURS.includes(Number(req.query.hours)) ? Number(req.query.hours) : ABANDON_HOURS;
-
   try {
+    const settings = await getAbandonedCartSettings();
+    const hours = ALLOWED_HOURS.includes(Number(req.query.hours))
+      ? Number(req.query.hours)
+      : settings.abandoned_cart_delay_hours || ABANDON_HOURS;
     const carts = await findAbandonedCarts(hours);
     res.json({
       configured: isReminderConfigured(),
-      health: getWhatsAppHealth(),
+      any_channel_configured: isAnyReminderChannelConfigured(),
+      health: getWhatsAppHealth(settings),
       hours,
       carts: carts.map((cart) => ({
         id: cart.id,
@@ -80,22 +89,79 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/:id/send-reminder', async (req, res) => {
-  const { data: cart, error } = await supabaseAdmin
-    .from('carts')
-    .select(
-      `id, updated_at, notified_at,
-       customer:customers(id, first_name, last_name, name, email, phone, whatsapp_opted_out, whatsapp_marketing_consent),
-       cart_items(id, quantity, variant:product_variants(id, size, color, price, product:products(id, name, image_url)))`
-    )
-    .eq('id', req.params.id)
-    .maybeSingle();
+  let cart;
+  try {
+    const { rows: cartRows } = await query(
+      `SELECT c.id, c.updated_at, c.notified_at,
+              cust.id AS customer_id_ref, cust.first_name, cust.last_name, cust.name AS customer_name,
+              cust.email AS customer_email, cust.phone AS customer_phone,
+              cust.whatsapp_opted_out, cust.whatsapp_marketing_consent,
+              cust.email_marketing_consent
+       FROM carts c
+       LEFT JOIN customers cust ON cust.id = c.customer_id
+       WHERE c.id = $1
+       LIMIT 1`,
+      [req.params.id]
+    );
 
-  if (error) return res.status(500).json({ error: error.message });
-  if (!cart) return res.status(404).json({ error: 'Cart not found' });
+    const row = cartRows[0];
+    if (!row) return res.status(404).json({ error: 'Cart not found' });
+
+    const { rows: itemRows } = await query(
+      `SELECT ci.id, ci.quantity,
+              pv.id AS variant_id, pv.size, pv.color, pv.price,
+              p.id AS product_id, p.name AS product_name, p.image_url
+       FROM cart_items ci
+       LEFT JOIN product_variants pv ON pv.id = ci.variant_id
+       LEFT JOIN products p ON p.id = pv.product_id
+       WHERE ci.cart_id = $1`,
+      [row.id]
+    );
+
+    cart = {
+      id: row.id,
+      updated_at: row.updated_at,
+      notified_at: row.notified_at,
+      customer: row.customer_id_ref
+        ? {
+            id: row.customer_id_ref,
+            first_name: row.first_name,
+            last_name: row.last_name,
+            name: row.customer_name,
+            email: row.customer_email,
+            phone: row.customer_phone,
+            whatsapp_opted_out: row.whatsapp_opted_out,
+            whatsapp_marketing_consent: row.whatsapp_marketing_consent,
+            email_marketing_consent: row.email_marketing_consent,
+          }
+        : null,
+      cart_items: itemRows.map((item) => ({
+        id: item.id,
+        quantity: item.quantity,
+        variant: item.variant_id
+          ? {
+              id: item.variant_id,
+              size: item.size,
+              color: item.color,
+              price: item.price,
+              product: item.product_id
+                ? {
+                    id: item.product_id,
+                    name: item.product_name,
+                    image_url: item.image_url,
+                  }
+                : null,
+            }
+          : null,
+      })),
+    };
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
   try {
-    await sendReminder(cart);
-    res.json({ success: true });
+    const result = await sendReminder(cart);
+    res.json({ success: true, channel: result?.channel || 'whatsapp' });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Failed to send reminder' });
   }

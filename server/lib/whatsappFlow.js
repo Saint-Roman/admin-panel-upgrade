@@ -9,7 +9,7 @@
 // no real backing data anywhere in this project (Gift Cards, EMI) say so honestly rather than
 // inventing content, same approach already used for the storefront's Reviews tab.
 
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { createTicketFromConversation } from './supportTickets.js';
 
 function formatOrderStatus(status) {
@@ -81,23 +81,27 @@ function capture(id, { prompt, resolve }) {
 
 async function resolveTrackOrder(input) {
   const term = input.trim();
-  let { data } = await supabaseAdmin
-    .from('orders')
-    .select('order_number, status, tracking_number, courier, shipped_at, delivered_at')
-    .eq('order_number', term)
-    .maybeSingle();
+  const byNumberRes = await query(
+    `SELECT order_number, status, tracking_number, courier, shipped_at, delivered_at
+     FROM orders
+     WHERE order_number = $1
+     LIMIT 1`,
+    [term]
+  );
+  let data = byNumberRes.rows[0] || null;
 
   if (!data) {
     const digits = term.replace(/\D/g, '');
     if (digits.length >= 8) {
-      const res = await supabaseAdmin
-        .from('orders')
-        .select('order_number, status, tracking_number, courier, shipped_at, delivered_at')
-        .ilike('customer_phone', `%${digits.slice(-10)}%`)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      data = res.data;
+      const res = await query(
+        `SELECT order_number, status, tracking_number, courier, shipped_at, delivered_at
+         FROM orders
+         WHERE customer_phone ILIKE $1
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [`%${digits.slice(-10)}%`]
+      );
+      data = res.rows[0] || null;
     }
   }
 
@@ -123,19 +127,22 @@ async function resolveRefundStatus(input) {
     nextStep: 'post_action',
   };
 
-  // Supabase can't filter on a joined table's column directly without an !inner join — same
-  // constraint noted in public.js's ?category= handling — so resolve order_number -> id first,
-  // then filter `returns` directly on the real `order_id` column.
-  const { data: order } = await supabaseAdmin.from('orders').select('id, order_number').eq('order_number', term).maybeSingle();
+  const orderRes = await query(
+    'SELECT id, order_number FROM orders WHERE order_number = $1 LIMIT 1',
+    [term]
+  );
+  const order = orderRes.rows[0] || null;
   if (!order) return notFound;
 
-  const { data } = await supabaseAdmin
-    .from('returns')
-    .select('status, refund_amount')
-    .eq('order_id', order.id)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const returnRes = await query(
+    `SELECT status, refund_amount
+     FROM returns
+     WHERE order_id = $1
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [order.id]
+  );
+  const data = returnRes.rows[0] || null;
 
   if (!data) return notFound;
 
@@ -145,12 +152,13 @@ async function resolveRefundStatus(input) {
 
 async function resolveProductSearch(input) {
   const term = input.trim();
-  const { data } = await supabaseAdmin
-    .from('products')
-    .select('id, name, base_price')
-    .eq('status', 'active')
-    .ilike('name', `%${term}%`)
-    .limit(5);
+  const { rows: data } = await query(
+    `SELECT id, name, base_price
+     FROM products
+     WHERE status = 'active' AND name ILIKE $1
+     LIMIT 5`,
+    [`%${term}%`]
+  );
 
   if (!data || data.length === 0) {
     return { reply: { kind: 'text', bodyText: `No products matched "${term}". Try a different search term, or reply 1 from the main menu to browse by category.` }, nextStep: 'post_action' };
@@ -246,7 +254,13 @@ export const STEPS = {
     bodyText: 'Please choose a category.',
     buttonLabel: 'Categories',
     options: async () => {
-      const { data } = await supabaseAdmin.from('categories').select('id, name').is('parent_id', null).order('name').limit(9);
+      const { rows: data } = await query(
+        `SELECT id, name
+         FROM categories
+         WHERE parent_id IS NULL
+         ORDER BY name ASC
+         LIMIT 9`
+      );
       const rows = (data || []).map((c) => ({ id: `cat_${c.id}`, title: c.name, next: 'category_products', contextPatch: { category_id: c.id, category_name: c.name } }));
       rows.push({ id: 'back_welcome', title: '⬅️ Back to Main Menu', next: 'welcome' });
       return rows;
@@ -259,12 +273,13 @@ export const STEPS = {
     bodyText: (ctx) => `Products in ${ctx.category_name || 'this category'}:`,
     buttonLabel: 'Products',
     options: async (ctx) => {
-      const { data } = await supabaseAdmin
-        .from('products')
-        .select('id, name, base_price')
-        .eq('category_id', ctx.category_id)
-        .eq('status', 'active')
-        .limit(9);
+      const { rows: data } = await query(
+        `SELECT id, name, base_price
+         FROM products
+         WHERE category_id = $1 AND status = 'active'
+         LIMIT 9`,
+        [ctx.category_id]
+      );
       const rows = (data || []).map((p) => ({ id: `prod_${p.id}`, title: p.name, description: `₹${p.base_price}`, next: 'product_detail', contextPatch: { product_id: p.id } }));
       rows.push({ id: 'back_shop', title: '⬅️ Back to Categories', next: 'shop_products' });
       return rows;
@@ -274,11 +289,23 @@ export const STEPS = {
   product_detail: {
     id: 'product_detail',
     async render(ctx) {
-      const { data: p } = await supabaseAdmin
-        .from('products')
-        .select('name, base_price, description, category:categories(name)')
-        .eq('id', ctx.product_id)
-        .maybeSingle();
+      const { rows } = await query(
+        `SELECT p.name, p.base_price, p.description, c.name AS category_name
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE p.id = $1
+         LIMIT 1`,
+        [ctx.product_id]
+      );
+      const row = rows[0] || null;
+      const p = row
+        ? {
+            name: row.name,
+            base_price: row.base_price,
+            description: row.description,
+            category: row.category_name ? { name: row.category_name } : null,
+          }
+        : null;
       if (!p) return { kind: 'text', bodyText: 'Sorry, that product is no longer available.' };
       const bits = [`🛍️ *${p.name}*`, `₹${p.base_price}`];
       if (p.category?.name) bits.push(`Category: ${p.category.name}`);
@@ -396,11 +423,12 @@ export const STEPS = {
   current_offers_info: {
     id: 'current_offers_info',
     async render() {
-      const { data } = await supabaseAdmin
-        .from('coupons')
-        .select('code, type, value')
-        .eq('is_active', true)
-        .limit(5);
+      const { rows: data } = await query(
+        `SELECT code, type, value
+         FROM coupons
+         WHERE is_active = true
+         LIMIT 5`
+      );
       if (!data || data.length === 0) return { kind: 'text', bodyText: 'No active offers right now — check back soon!' };
       const lines = data.map((c) => `🏷️ *${c.code}* — ${c.type === 'percentage' ? `${c.value}% off` : c.type === 'flat' ? `₹${c.value} off` : 'Free shipping'}`);
       return { kind: 'text', bodyText: ['Current offers:', ...lines].join('\n') };

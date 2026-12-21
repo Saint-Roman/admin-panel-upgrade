@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { optionalPermission } from '../lib/razorpay.js';
 
@@ -7,26 +7,47 @@ const router = Router();
 
 const EXCLUDED_REVENUE_STATUSES = new Set(['cancelled', 'refund_completed']);
 
+function toIso(val) {
+  if (!val) return '';
+  return val instanceof Date ? val.toISOString() : String(val);
+}
+
 function matchesOrderFilters(order, { date_from, date_to, status }) {
   if (!order) return false;
-  if (date_from && order.created_at < date_from) return false;
-  if (date_to && order.created_at > `${date_to}T23:59:59.999Z`) return false;
+  const createdAt = toIso(order.created_at);
+  if (date_from && createdAt < date_from) return false;
+  if (date_to && createdAt > `${date_to}T23:59:59.999Z`) return false;
   if (status && status !== 'all' && order.status !== status) return false;
   return true;
 }
 
 async function salesReport({ date_from, date_to, status }) {
-  let query = supabaseAdmin
-    .from('orders')
-    .select('order_number, customer_name, created_at, status, payment_method, payment_status, subtotal, discount_amount, shipping_fee, tax_amount, total')
-    .order('created_at', { ascending: false });
+  const conditions = [];
+  const params = [];
 
-  if (date_from) query = query.gte('created_at', date_from);
-  if (date_to) query = query.lte('created_at', `${date_to}T23:59:59.999Z`);
-  if (status && status !== 'all') query = query.eq('status', status);
+  if (date_from) {
+    params.push(date_from);
+    conditions.push(`created_at >= $${params.length}`);
+  }
+  if (date_to) {
+    params.push(`${date_to}T23:59:59.999Z`);
+    conditions.push(`created_at <= $${params.length}`);
+  }
+  if (status && status !== 'all') {
+    params.push(status);
+    conditions.push(`status = $${params.length}`);
+  }
 
-  const { data, error } = await query;
-  if (error) throw error;
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const { rows: data } = await query(
+    `SELECT order_number, customer_name, created_at, status, payment_method, payment_status,
+            subtotal, discount_amount, shipping_fee, tax_amount, total
+     FROM orders
+     ${whereClause}
+     ORDER BY created_at DESC`,
+    params
+  );
+
   return {
     title: 'Sales Report',
     columns: [
@@ -46,13 +67,21 @@ async function salesReport({ date_from, date_to, status }) {
 
 // Excludes cancelled and refund_completed orders so Customer LTV is never inflated!
 async function customerReport({ date_from, date_to, status }) {
-  const { data, error } = await supabaseAdmin
-    .from('customers')
-    .select('name, email, phone, created_at, orders(total, status, created_at)');
-  if (error) throw error;
+  const [{ rows: customers }, { rows: orders }] = await Promise.all([
+    query('SELECT id, name, email, phone, created_at FROM customers'),
+    query('SELECT customer_id, total, status, created_at FROM orders WHERE customer_id IS NOT NULL'),
+  ]);
 
-  const rows = (data || []).map(({ orders, ...customer }) => {
-    const qualifying = (orders || []).filter((o) => {
+  const ordersByCustomer = new Map();
+  for (const order of orders) {
+    const list = ordersByCustomer.get(order.customer_id) || [];
+    list.push({ total: order.total, status: order.status, created_at: order.created_at });
+    ordersByCustomer.set(order.customer_id, list);
+  }
+
+  const rows = (customers || []).map(({ id, ...customer }) => {
+    const customerOrders = ordersByCustomer.get(id) || [];
+    const qualifying = customerOrders.filter((o) => {
       if (EXCLUDED_REVENUE_STATUSES.has(o.status)) return false;
       return matchesOrderFilters(o, { date_from, date_to, status });
     });
@@ -79,18 +108,20 @@ async function customerReport({ date_from, date_to, status }) {
 }
 
 async function inventoryReport({ status }) {
-  const { data, error } = await supabaseAdmin
-    .from('product_variants')
-    .select('sku, size, color, stock_quantity, reserved_quantity, low_stock_threshold, product:products(name)')
-    .order('stock_quantity', { ascending: true });
-  if (error) throw error;
+  const { rows: data } = await query(
+    `SELECT pv.sku, pv.size, pv.color, pv.stock_quantity, pv.reserved_quantity,
+            pv.low_stock_threshold, p.name AS product_name
+     FROM product_variants pv
+     LEFT JOIN products p ON p.id = pv.product_id
+     ORDER BY pv.stock_quantity ASC`
+  );
 
   let rows = (data || []).map((v) => {
     const available = Math.max(0, Number(v.stock_quantity || 0) - Number(v.reserved_quantity || 0));
     const threshold = v.low_stock_threshold ?? 10;
     const stockState = available <= 0 ? 'out_of_stock' : v.stock_quantity <= threshold ? 'low_stock' : 'in_stock';
     return {
-      product_name: v.product ? v.product.name : 'Unknown',
+      product_name: v.product_name || 'Unknown',
       variant: [v.size, v.color].filter(Boolean).join(' / ') || '—',
       sku: v.sku || '—',
       stock_quantity: v.stock_quantity,
@@ -121,20 +152,25 @@ async function inventoryReport({ status }) {
 
 // Excludes cancelled and refund_completed orders from Product Performance Report!
 async function productReport({ date_from, date_to, status }) {
-  const { data: items, error } = await supabaseAdmin
-    .from('order_items')
-    .select('product_name, quantity, line_total, order:orders(status, created_at)');
-  if (error) throw error;
+  const { rows: rawItems } = await query(
+    `SELECT oi.product_name, oi.quantity, oi.line_total,
+            o.status AS order_status, o.created_at AS order_created_at
+     FROM order_items oi
+     LEFT JOIN orders o ON o.id = oi.order_id`
+  );
 
   const byProduct = new Map();
-  for (const item of items || []) {
-    if (!item.order || EXCLUDED_REVENUE_STATUSES.has(item.order.status)) continue;
-    if (!matchesOrderFilters(item.order, { date_from, date_to, status })) continue;
+  for (const row of rawItems || []) {
+    const order = row.order_status != null
+      ? { status: row.order_status, created_at: row.order_created_at }
+      : null;
+    if (!order || EXCLUDED_REVENUE_STATUSES.has(order.status)) continue;
+    if (!matchesOrderFilters(order, { date_from, date_to, status })) continue;
 
-    const existing = byProduct.get(item.product_name) || { product_name: item.product_name, units_sold: 0, revenue: 0 };
-    existing.units_sold += Number(item.quantity || 0);
-    existing.revenue = Math.round((existing.revenue + Number(item.line_total || 0)) * 100) / 100;
-    byProduct.set(item.product_name, existing);
+    const existing = byProduct.get(row.product_name) || { product_name: row.product_name, units_sold: 0, revenue: 0 };
+    existing.units_sold += Number(row.quantity || 0);
+    existing.revenue = Math.round((existing.revenue + Number(row.line_total || 0)) * 100) / 100;
+    byProduct.set(row.product_name, existing);
   }
 
   const rows = [...byProduct.values()].sort((a, b) => b.revenue - a.revenue);
@@ -150,22 +186,39 @@ async function productReport({ date_from, date_to, status }) {
 }
 
 async function returnsReport({ date_from, date_to, status }) {
-  let query = supabaseAdmin
-    .from('returns')
-    .select('created_at, quantity, reason, status, qc_status, disposition, refund_amount, order:orders!returns_order_id_fkey(order_number, customer_name), order_item:order_items(product_name)')
-    .order('created_at', { ascending: false });
+  const conditions = [];
+  const params = [];
 
-  if (date_from) query = query.gte('created_at', date_from);
-  if (date_to) query = query.lte('created_at', `${date_to}T23:59:59.999Z`);
-  if (status && status !== 'all') query = query.eq('status', status);
+  if (date_from) {
+    params.push(date_from);
+    conditions.push(`r.created_at >= $${params.length}`);
+  }
+  if (date_to) {
+    params.push(`${date_to}T23:59:59.999Z`);
+    conditions.push(`r.created_at <= $${params.length}`);
+  }
+  if (status && status !== 'all') {
+    params.push(status);
+    conditions.push(`r.status = $${params.length}`);
+  }
 
-  const { data, error } = await query;
-  if (error) throw error;
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const { rows: data } = await query(
+    `SELECT r.created_at, r.quantity, r.reason, r.status, r.qc_status, r.disposition, r.refund_amount,
+            o.order_number, o.customer_name,
+            oi.product_name
+     FROM returns r
+     LEFT JOIN orders o ON o.id = r.order_id
+     LEFT JOIN order_items oi ON oi.id = r.order_item_id
+     ${whereClause}
+     ORDER BY r.created_at DESC`,
+    params
+  );
 
   const rows = (data || []).map((r) => ({
-    order_number: r.order ? r.order.order_number : '—',
-    customer_name: r.order ? r.order.customer_name : '—',
-    product_name: r.order_item ? r.order_item.product_name : '—',
+    order_number: r.order_number || '—',
+    customer_name: r.customer_name || '—',
+    product_name: r.product_name || '—',
     quantity: r.quantity,
     reason: r.reason || '—',
     qc_status: r.qc_status || 'pending',
@@ -193,30 +246,38 @@ async function returnsReport({ date_from, date_to, status }) {
 
 // Excludes cancelled and refund_completed orders from Profit Report!
 async function profitReport({ date_from, date_to, status }) {
-  const { data: items, error } = await supabaseAdmin
-    .from('order_items')
-    .select('product_name, quantity, unit_price, order:orders(status, created_at), variant:product_variants(product:products(cost_price))');
-  if (error) throw error;
+  const { rows: rawItems } = await query(
+    `SELECT oi.product_name, oi.quantity, oi.unit_price,
+            o.status AS order_status, o.created_at AS order_created_at,
+            p.cost_price AS product_cost_price
+     FROM order_items oi
+     LEFT JOIN orders o ON o.id = oi.order_id
+     LEFT JOIN product_variants pv ON pv.id = oi.variant_id
+     LEFT JOIN products p ON p.id = pv.product_id`
+  );
 
   const byProduct = new Map();
-  for (const item of items || []) {
-    if (!item.order || EXCLUDED_REVENUE_STATUSES.has(item.order.status)) continue;
-    if (!matchesOrderFilters(item.order, { date_from, date_to, status })) continue;
+  for (const row of rawItems || []) {
+    const order = row.order_status != null
+      ? { status: row.order_status, created_at: row.order_created_at }
+      : null;
+    if (!order || EXCLUDED_REVENUE_STATUSES.has(order.status)) continue;
+    if (!matchesOrderFilters(order, { date_from, date_to, status })) continue;
 
-    const costPrice = item.variant && item.variant.product ? item.variant.product.cost_price : null;
-    const existing = byProduct.get(item.product_name) || {
-      product_name: item.product_name,
+    const costPrice = row.product_cost_price ?? null;
+    const existing = byProduct.get(row.product_name) || {
+      product_name: row.product_name,
       units_sold: 0,
       revenue: 0,
       profit: null,
     };
-    existing.units_sold += Number(item.quantity || 0);
-    existing.revenue = Math.round((existing.revenue + Number(item.unit_price || 0) * Number(item.quantity || 0)) * 100) / 100;
+    existing.units_sold += Number(row.quantity || 0);
+    existing.revenue = Math.round((existing.revenue + Number(row.unit_price || 0) * Number(row.quantity || 0)) * 100) / 100;
     if (costPrice != null) {
-      const lineProfit = (Number(item.unit_price || 0) - Number(costPrice)) * Number(item.quantity || 0);
+      const lineProfit = (Number(row.unit_price || 0) - Number(costPrice)) * Number(row.quantity || 0);
       existing.profit = Math.round(((existing.profit || 0) + lineProfit) * 100) / 100;
     }
-    byProduct.set(item.product_name, existing);
+    byProduct.set(row.product_name, existing);
   }
 
   const rows = [...byProduct.values()].map((r) => ({

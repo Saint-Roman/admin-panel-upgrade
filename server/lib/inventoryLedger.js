@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import * as authMiddleware from '../middleware/auth.js';
 import { logAudit } from './audit.js';
 import { computeAvailableStock, computeStockStatus } from './stockStatus.js';
@@ -42,14 +42,25 @@ function translateRpcError(error) {
 }
 
 async function fetchVariantSnapshot(variantId) {
-  const { data } = await supabaseAdmin
-    .from('product_variants')
-    .select(
-      'id, sku, size, cup_size, color, stock_quantity, reserved_quantity, damaged_quantity, quarantined_quantity, inbound_quantity, low_stock_threshold, safety_stock, product:products(id, name)'
-    )
-    .eq('id', variantId)
-    .maybeSingle();
-  return data;
+  const { rows } = await query(
+    `SELECT pv.id, pv.sku, pv.size, pv.cup_size, pv.color,
+            pv.stock_quantity, pv.reserved_quantity, pv.damaged_quantity,
+            pv.quarantined_quantity, pv.inbound_quantity,
+            pv.low_stock_threshold, pv.safety_stock,
+            p.id AS _product_id, p.name AS _product_name
+     FROM product_variants pv
+     LEFT JOIN products p ON p.id = pv.product_id
+     WHERE pv.id = $1
+     LIMIT 1`,
+    [variantId]
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const { _product_id, _product_name, ...rest } = row;
+  return {
+    ...rest,
+    product: _product_id ? { id: _product_id, name: _product_name } : null,
+  };
 }
 
 async function notifyLowStockIfWorsened(variantId, prevStatus) {
@@ -67,11 +78,10 @@ async function notifyLowStockIfWorsened(variantId, prevStatus) {
 
     // Best-effort WhatsApp ops alert
     if (wa.isConfigured()) {
-      const { data: settings } = await supabaseAdmin
-        .from('settings')
-        .select('low_stock_alert_phone')
-        .eq('id', 1)
-        .maybeSingle();
+      const { rows: settingsRows } = await query(
+        'SELECT low_stock_alert_phone FROM settings WHERE id = 1 LIMIT 1'
+      );
+      const settings = settingsRows[0] ?? null;
       if (settings?.low_stock_alert_phone) {
         await wa.sendText(settings.low_stock_alert_phone, text);
       }
@@ -104,14 +114,21 @@ export async function reserveStock({ variantId, qty, orderId = null, actorId = n
   const before = await fetchVariantSnapshot(variantId);
   const prevStatus = before ? computeStockStatus(before) : 'in_stock';
 
-  const { data, error } = await supabaseAdmin.rpc('reserve_variant_stock', {
-    p_variant_id: variantId,
-    p_qty: Number(qty),
-    p_order_id: orderId || null,
-    p_actor_id: actorId || null,
-  });
-
-  if (error) throw translateRpcError(error);
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT reserve_variant_stock(
+         p_variant_id => $1::uuid,
+         p_qty => $2::int,
+         p_order_id => $3::uuid,
+         p_actor_id => $4::uuid
+       ) AS result`,
+      [variantId, Number(qty), orderId || null, actorId || null]
+    );
+    data = rows[0]?.result ?? null;
+  } catch (error) {
+    throw translateRpcError(error);
+  }
 
   logAudit({
     actorEmail,
@@ -136,15 +153,22 @@ export async function releaseStock({
   actorId = null,
   actorEmail = null,
 }) {
-  const { data, error } = await supabaseAdmin.rpc('release_variant_stock', {
-    p_variant_id: variantId,
-    p_qty: Number(qty),
-    p_order_id: orderId || null,
-    p_reason: reason || 'order_release',
-    p_actor_id: actorId || null,
-  });
-
-  if (error) throw translateRpcError(error);
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT release_variant_stock(
+         p_variant_id => $1::uuid,
+         p_qty => $2::int,
+         p_order_id => $3::uuid,
+         p_reason => $4::text,
+         p_actor_id => $5::uuid
+       ) AS result`,
+      [variantId, Number(qty), orderId || null, reason || 'order_release', actorId || null]
+    );
+    data = rows[0]?.result ?? null;
+  } catch (error) {
+    throw translateRpcError(error);
+  }
 
   logAudit({
     actorEmail,
@@ -164,14 +188,21 @@ export async function commitStock({ variantId, qty, orderId = null, actorId = nu
   const before = await fetchVariantSnapshot(variantId);
   const prevStatus = before ? computeStockStatus(before) : 'in_stock';
 
-  const { data, error } = await supabaseAdmin.rpc('commit_variant_stock', {
-    p_variant_id: variantId,
-    p_qty: Number(qty),
-    p_order_id: orderId || null,
-    p_actor_id: actorId || null,
-  });
-
-  if (error) throw translateRpcError(error);
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT commit_variant_stock(
+         p_variant_id => $1::uuid,
+         p_qty => $2::int,
+         p_order_id => $3::uuid,
+         p_actor_id => $4::uuid
+       ) AS result`,
+      [variantId, Number(qty), orderId || null, actorId || null]
+    );
+    data = rows[0]?.result ?? null;
+  } catch (error) {
+    throw translateRpcError(error);
+  }
 
   logAudit({
     actorEmail,
@@ -200,16 +231,23 @@ export async function adjustStock({
   const before = await fetchVariantSnapshot(variantId);
   const prevStatus = before ? computeStockStatus(before) : 'in_stock';
 
-  const { data, error } = await supabaseAdmin.rpc('adjust_variant_stock', {
-    p_variant_id: variantId,
-    p_delta: Number(delta),
-    p_reason: reason || 'manual_adjustment',
-    p_note: note || null,
-    p_actor_id: actorId || null,
-    p_allow_negative: Boolean(allowNegative),
-  });
-
-  if (error) throw translateRpcError(error);
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT adjust_variant_stock(
+         p_variant_id => $1::uuid,
+         p_delta => $2::int,
+         p_reason => $3::text,
+         p_note => $4::text,
+         p_actor_id => $5::uuid,
+         p_allow_negative => $6::boolean
+       ) AS result`,
+      [variantId, Number(delta), reason || 'manual_adjustment', note || null, actorId || null, Boolean(allowNegative)]
+    );
+    data = rows[0]?.result ?? null;
+  } catch (error) {
+    throw translateRpcError(error);
+  }
 
   logAudit({
     actorEmail,
@@ -242,16 +280,23 @@ export async function recordReturnDisposition({
   actorId = null,
   actorEmail = null,
 }) {
-  const { data, error } = await supabaseAdmin.rpc('record_return_disposition', {
-    p_variant_id: variantId,
-    p_qty: Number(qty),
-    p_disposition: disposition,
-    p_reference_id: referenceId || null,
-    p_note: note || null,
-    p_actor_id: actorId || null,
-  });
-
-  if (error) throw translateRpcError(error);
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT record_return_disposition(
+         p_variant_id => $1::uuid,
+         p_qty => $2::int,
+         p_disposition => $3::text,
+         p_reference_id => $4::uuid,
+         p_note => $5::text,
+         p_actor_id => $6::uuid
+       ) AS result`,
+      [variantId, Number(qty), disposition, referenceId || null, note || null, actorId || null]
+    );
+    data = rows[0]?.result ?? null;
+  } catch (error) {
+    throw translateRpcError(error);
+  }
 
   logAudit({
     actorEmail,

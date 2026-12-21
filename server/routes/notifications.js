@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { LOW_STOCK_THRESHOLD, syncLowStockNotifications } from '../lib/notifications.js';
 
@@ -31,26 +31,31 @@ router.get('/', requireAuth, async (req, res) => {
 });
 
 router.patch('/:id/read', requireAuth, async (req, res) => {
-  const { error } = await supabaseAdmin
-    .from('admin_notifications')
-    .update({ is_read: true, updated_at: new Date().toISOString() })
-    .eq('id', req.params.id)
-    .eq('category', 'low_stock');
-
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
-  res.json({ success: true });
+  try {
+    await query(
+      `UPDATE admin_notifications
+       SET is_read = true, updated_at = $1
+       WHERE id = $2 AND category = 'low_stock'`,
+      [new Date().toISOString(), req.params.id]
+    );
+    res.json({ success: true });
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
 });
 
 router.post('/read-all', requireAuth, async (req, res) => {
-  const { error } = await supabaseAdmin
-    .from('admin_notifications')
-    .update({ is_read: true, updated_at: new Date().toISOString() })
-    .eq('category', 'low_stock')
-    .eq('is_resolved', false)
-    .eq('is_read', false);
-
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
-  res.json({ success: true });
+  try {
+    await query(
+      `UPDATE admin_notifications
+       SET is_read = true, updated_at = $1
+       WHERE category = 'low_stock' AND is_resolved = false AND is_read = false`,
+      [new Date().toISOString()]
+    );
+    res.json({ success: true });
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
 });
 
 export default router;

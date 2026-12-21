@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { EMAIL_TEMPLATES, getEmailConfigStatus, renderBrandedEmailHtml, sendEmail, testEmailConnection } from '../lib/email.js';
@@ -60,20 +60,21 @@ router.use(requireAuth, requirePermission('marketing.manage'));
 
 // ─── Connection Status & Settings ───────────────────────────────────────
 router.get('/status', async (req, res) => {
-  const waHealth = getWhatsAppHealth();
   const emailStatus = getEmailConfigStatus();
 
-  const [{ data: settings }, { data: customers }, { data: newsletterSubs }] = await Promise.all([
-    supabaseAdmin.from('comms_settings').select('*').eq('id', 1).maybeSingle(),
-    supabaseAdmin.from('customers').select('id, phone, whatsapp_marketing_consent, whatsapp_opted_out, email, email_marketing_consent'),
-    supabaseAdmin.from('newsletter_subscribers').select('id, is_subscribed'),
+  const [settingsRes, customersRes, newsletterRes] = await Promise.all([
+    query('SELECT * FROM comms_settings WHERE id = 1 LIMIT 1'),
+    query('SELECT id, phone, whatsapp_marketing_consent, whatsapp_opted_out, email, email_marketing_consent FROM customers'),
+    query('SELECT id, is_subscribed FROM newsletter_subscribers'),
   ]);
 
-  const allCustomers = customers ?? [];
+  const settings = settingsRes.rows[0] ?? null;
+  const waHealth = getWhatsAppHealth(settings);
+  const allCustomers = customersRes.rows ?? [];
   const waEligibleCount = allCustomers.filter(isCustomerEligibleForWhatsAppPromo).length;
   const waOptedOutCount = allCustomers.filter((c) => c.whatsapp_opted_out).length;
   const emailConsentedCount = allCustomers.filter((c) => c.email && c.email_marketing_consent).length;
-  const newsletterActiveCount = (newsletterSubs ?? []).filter((s) => s.is_subscribed).length;
+  const newsletterActiveCount = (newsletterRes.rows ?? []).filter((s) => s.is_subscribed).length;
 
   res.json({
     whatsapp: {
@@ -144,14 +145,31 @@ router.post('/email/test', async (req, res) => {
 });
 
 router.put('/settings', validateBody(settingsSchema), async (req, res) => {
-  const { data: before } = await supabaseAdmin.from('comms_settings').select('*').eq('id', 1).maybeSingle();
-  const { data, error } = await supabaseAdmin
-    .from('comms_settings')
-    .upsert({ id: 1, ...req.body, updated_at: new Date().toISOString() }, { onConflict: 'id' })
-    .select()
-    .single();
+  const { rows: beforeRows } = await query('SELECT * FROM comms_settings WHERE id = 1 LIMIT 1');
+  const before = beforeRows[0] ?? null;
 
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  const payload = { id: 1, ...req.body, updated_at: new Date().toISOString() };
+  const cols = Object.keys(payload);
+  const vals = cols.map((c) => payload[c]);
+  const placeholders = cols.map((_, idx) => `$${idx + 1}`).join(', ');
+  const updates = cols
+    .filter((c) => c !== 'id')
+    .map((c) => `${c} = EXCLUDED.${c}`)
+    .join(', ');
+
+  let data;
+  try {
+    const { rows } = await query(
+      `INSERT INTO comms_settings (${cols.join(', ')})
+       VALUES (${placeholders})
+       ON CONFLICT (id) DO UPDATE SET ${updates}
+       RETURNING *`,
+      vals
+    );
+    data = rows[0];
+  } catch (err) {
+    return res.status(400).json({ error: err.message, code: 'DB_ERROR' });
+  }
 
   await logAudit({
     actorEmail: req.user.email,
@@ -177,11 +195,15 @@ router.post('/whatsapp/campaigns/send', validateBody(waCampaignSchema), async (r
   }
 
   const { campaign_name, template_name, template_lang } = req.body;
-  const { data: customers, error } = await supabaseAdmin
-    .from('customers')
-    .select('id, name, first_name, phone, whatsapp_marketing_consent, whatsapp_opted_out');
-
-  if (error) return res.status(500).json({ error: error.message });
+  let customers;
+  try {
+    const result = await query(
+      'SELECT id, name, first_name, phone, whatsapp_marketing_consent, whatsapp_opted_out FROM customers'
+    );
+    customers = result.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
   const eligible = (customers ?? []).filter(isCustomerEligibleForWhatsAppPromo);
   let sent = 0;
@@ -193,28 +215,20 @@ router.post('/whatsapp/campaigns/send', validateBody(waCampaignSchema), async (r
         { type: 'body', parameters: [{ type: 'text', text: c.first_name || c.name || 'Customer' }] },
       ]);
       sent += 1;
-      await supabaseAdmin.from('whatsapp_message_logs').insert({
-        customer_id: c.id,
-        phone: c.phone,
-        message_type: 'promotional_campaign',
-        campaign_name,
-        template_name,
-        status: 'sent',
-        provider_message_id: resp?.messages?.[0]?.id || null,
-        consent_verified: true,
-      });
+      await query(
+        `INSERT INTO whatsapp_message_logs
+           (customer_id, phone, message_type, campaign_name, template_name, status, provider_message_id, consent_verified)
+         VALUES ($1, $2, 'promotional_campaign', $3, $4, 'sent', $5, true)`,
+        [c.id, c.phone, campaign_name, template_name, resp?.messages?.[0]?.id || null]
+      );
     } catch (err) {
       failed += 1;
-      await supabaseAdmin.from('whatsapp_message_logs').insert({
-        customer_id: c.id,
-        phone: c.phone,
-        message_type: 'promotional_campaign',
-        campaign_name,
-        template_name,
-        status: 'failed',
-        error_message: err.message,
-        consent_verified: true,
-      });
+      await query(
+        `INSERT INTO whatsapp_message_logs
+           (customer_id, phone, message_type, campaign_name, template_name, status, error_message, consent_verified)
+         VALUES ($1, $2, 'promotional_campaign', $3, $4, 'failed', $5, true)`,
+        [c.id, c.phone, campaign_name, template_name, err.message]
+      );
     }
   }
 
@@ -245,18 +259,15 @@ router.post('/email/send-broadcast', validateBody(emailCampaignSchema), async (r
   let recipients = [];
 
   if (audience === 'newsletter_subscribers') {
-    const { data } = await supabaseAdmin
-      .from('newsletter_subscribers')
-      .select('email')
-      .eq('is_subscribed', true);
-    recipients = (data ?? []).map((r) => r.email).filter(Boolean);
+    const { rows } = await query(
+      'SELECT email FROM newsletter_subscribers WHERE is_subscribed = true'
+    );
+    recipients = rows.map((r) => r.email).filter(Boolean);
   } else {
-    const { data } = await supabaseAdmin
-      .from('customers')
-      .select('email')
-      .eq('email_marketing_consent', true)
-      .not('email', 'is', null);
-    recipients = (data ?? []).map((r) => r.email).filter(Boolean);
+    const { rows } = await query(
+      'SELECT email FROM customers WHERE email_marketing_consent = true AND email IS NOT NULL'
+    );
+    recipients = rows.map((r) => r.email).filter(Boolean);
   }
 
   const uniqueRecipients = Array.from(new Set(recipients.map((e) => e.toLowerCase())));
@@ -293,37 +304,65 @@ router.post('/email/send-broadcast', validateBody(emailCampaignSchema), async (r
 
 // ─── WhatsApp & Email Message Logs ──────────────────────────────────────
 router.get('/whatsapp/logs', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('whatsapp_message_logs')
-    .select('*, customer:customers(id, name, whatsapp_marketing_consent, whatsapp_opted_out)')
-    .order('created_at', { ascending: false })
-    .limit(100);
+  let rows;
+  try {
+    const result = await query(
+      `SELECT wml.*,
+              c.id AS customer_ref_id, c.name AS customer_ref_name,
+              c.whatsapp_marketing_consent AS customer_ref_consent,
+              c.whatsapp_opted_out AS customer_ref_opted_out
+       FROM whatsapp_message_logs wml
+       LEFT JOIN customers c ON c.id = wml.customer_id
+       ORDER BY wml.created_at DESC
+       LIMIT 100`
+    );
+    rows = result.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
-  if (error) return res.status(500).json({ error: error.message });
+  const logs = (rows ?? []).map((row) => {
+    const {
+      customer_ref_id,
+      customer_ref_name,
+      customer_ref_consent,
+      customer_ref_opted_out,
+      ...logFields
+    } = row;
+    const customer = customer_ref_id
+      ? {
+          id: customer_ref_id,
+          name: customer_ref_name,
+          whatsapp_marketing_consent: customer_ref_consent,
+          whatsapp_opted_out: customer_ref_opted_out,
+        }
+      : null;
 
-  const logs = (data ?? []).map((row) => ({
-    ...row,
-    masked_phone: maskPhone(row.phone),
-    customer_name: row.customer?.name || 'Unknown',
-    consent_status: row.customer?.whatsapp_opted_out
-      ? 'opted_out'
-      : row.customer?.whatsapp_marketing_consent
-      ? 'opted_in'
-      : 'no_promo_consent',
-  }));
+    return {
+      ...logFields,
+      customer,
+      masked_phone: maskPhone(row.phone),
+      customer_name: customer?.name || 'Unknown',
+      consent_status: customer?.whatsapp_opted_out
+        ? 'opted_out'
+        : customer?.whatsapp_marketing_consent
+        ? 'opted_in'
+        : 'no_promo_consent',
+    };
+  });
 
   res.json({ logs });
 });
 
 router.get('/email/logs', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('email_logs')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(100);
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ logs: data ?? [] });
+  try {
+    const { rows } = await query(
+      'SELECT * FROM email_logs ORDER BY created_at DESC LIMIT 100'
+    );
+    res.json({ logs: rows ?? [] });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 export default router;

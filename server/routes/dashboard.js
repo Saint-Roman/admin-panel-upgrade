@@ -1,10 +1,15 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { computeStockStatus } from '../lib/stockStatus.js';
 import { optionalPermission } from '../lib/razorpay.js';
 
 const router = Router();
+
+function toIso(val) {
+  if (!val) return '';
+  return val instanceof Date ? val.toISOString() : String(val);
+}
 
 function resolveDateRange(range = '30d', dateFrom = null, dateTo = null) {
   const now = new Date();
@@ -121,153 +126,196 @@ router.get('/summary', requireAuth, optionalPermission('dashboard.view'), async 
   const { range = '30d', date_from, date_to } = req.query;
   const { startIso, endIso, prevStartIso, prevEndIso } = resolveDateRange(range, date_from, date_to);
 
-  const [
-    { data: allPeriodOrders, error: ordersError },
-    { data: allOrderItems },
-    { data: allReturns },
-    { count: customerCount, error: customersError },
-    { count: productCount, error: productsError },
-    { data: variants, error: variantsError },
-    { data: recentOrders, error: recentError },
-    { data: pendingRefundRows },
-    { data: openNdrRows },
-    { data: pendingSettlements },
-    { data: pendingCodRemittances },
-  ] = await Promise.all([
-    supabaseAdmin
-      .from('orders')
-      .select('id, order_number, customer_id, customer_name, customer_phone, status, payment_method, payment_status, subtotal, discount_amount, shipping_fee, total, shipped_at, created_at, updated_at')
-      .gte('created_at', prevStartIso)
-      .lte('created_at', endIso),
-    supabaseAdmin
-      .from('order_items')
-      .select('order_id, quantity, variant:product_variants(product:products(cost_price))'),
-    supabaseAdmin.from('returns').select('id, order_id, status, refund_amount'),
-    supabaseAdmin.from('customers').select('*', { count: 'exact', head: true }),
-    supabaseAdmin.from('products').select('*', { count: 'exact', head: true }).eq('status', 'active'),
-    supabaseAdmin
-      .from('product_variants')
-      .select('id, sku, size, color, stock_quantity, reserved_quantity, low_stock_threshold, product:products(name)'),
-    supabaseAdmin
-      .from('orders')
-      .select('id, order_number, customer_name, total, status, payment_status, created_at')
-      .order('created_at', { ascending: false })
-      .limit(6),
-    supabaseAdmin
-      .from('refunds')
-      .select('id, amount, status')
-      .in('status', ['pending_approval', 'initiated']),
-    supabaseAdmin
-      .from('ndr_cases')
-      .select('id, order_id, reason, status')
-      .in('status', ['open', 'action_sent']),
-    supabaseAdmin
-      .from('settlement_batches')
-      .select('net_amount, status')
-      .eq('status', 'pending'),
-    supabaseAdmin
-      .from('cod_remittances')
-      .select('expected_amount, received_amount, status')
-      .eq('status', 'pending'),
-  ]);
+  try {
+    const [
+      { rows: allPeriodOrders },
+      { rows: rawOrderItems },
+      { rows: allReturns },
+      { rows: customerCountRows },
+      { rows: productCountRows },
+      { rows: rawVariants },
+      { rows: recentOrders },
+      { rows: pendingRefundRows },
+      { rows: openNdrRows },
+      { rows: pendingSettlements },
+      { rows: pendingCodRemittances },
+    ] = await Promise.all([
+      query(
+        `SELECT id, order_number, customer_id, customer_name, customer_phone, status,
+                payment_method, payment_status, subtotal, discount_amount, shipping_fee,
+                total, shipped_at, created_at, updated_at
+         FROM orders
+         WHERE created_at >= $1 AND created_at <= $2`,
+        [prevStartIso, endIso]
+      ),
+      query(
+        `SELECT oi.order_id, oi.quantity, p.cost_price AS product_cost_price
+         FROM order_items oi
+         LEFT JOIN product_variants pv ON pv.id = oi.variant_id
+         LEFT JOIN products p ON p.id = pv.product_id`
+      ).catch(() => ({ rows: [] })),
+      query('SELECT id, order_id, status, refund_amount FROM returns').catch(() => ({ rows: [] })),
+      query('SELECT COUNT(*)::int AS count FROM customers'),
+      query("SELECT COUNT(*)::int AS count FROM products WHERE status = 'active'"),
+      query(
+        `SELECT pv.id, pv.sku, pv.size, pv.color, pv.stock_quantity, pv.reserved_quantity,
+                pv.low_stock_threshold, p.name AS product_name
+         FROM product_variants pv
+         LEFT JOIN products p ON p.id = pv.product_id`
+      ),
+      query(
+        `SELECT id, order_number, customer_name, total, status, payment_status, created_at
+         FROM orders
+         ORDER BY created_at DESC
+         LIMIT 6`
+      ),
+      query(
+        `SELECT id, amount, status
+         FROM refunds
+         WHERE status IN ('pending_approval', 'initiated')`
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT id, order_id, reason, status
+         FROM ndr_cases
+         WHERE status IN ('open', 'action_sent')`
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT net_amount, status
+         FROM settlement_batches
+         WHERE status = 'pending'`
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT expected_amount, received_amount, status
+         FROM cod_remittances
+         WHERE status = 'pending'`
+      ).catch(() => ({ rows: [] })),
+    ]);
 
-  const firstError = ordersError || customersError || productsError || variantsError || recentError;
-  if (firstError) return res.status(500).json({ error: firstError.message });
+    const customerCount = customerCountRows?.[0]?.count || 0;
+    const productCount = productCountRows?.[0]?.count || 0;
 
-  const orderItemsByOrder = new Map();
-  for (const item of allOrderItems || []) {
-    const list = orderItemsByOrder.get(item.order_id) || [];
-    list.push(item);
-    orderItemsByOrder.set(item.order_id, list);
-  }
-
-  const currentOrders = (allPeriodOrders || []).filter((o) => o.created_at >= startIso && o.created_at <= endIso);
-  const previousOrders = (allPeriodOrders || []).filter((o) => o.created_at >= prevStartIso && o.created_at <= prevEndIso);
-
-  const current = computePeriodMetrics(currentOrders, orderItemsByOrder, allReturns || []);
-  const previous = computePeriodMetrics(previousOrders, orderItemsByOrder, allReturns || []);
-
-  const ordersByStatus = {};
-  for (const order of currentOrders) {
-    ordersByStatus[order.status] = (ordersByStatus[order.status] || 0) + 1;
-  }
-
-  const allLowStock = (variants || []).filter((v) => computeStockStatus(v) !== 'in_stock');
-  const lowStockVariants = allLowStock
-    .sort((a, b) => a.stock_quantity - b.stock_quantity)
-    .slice(0, 6)
-    .map((v) => ({
-      id: v.id,
-      sku: v.sku,
-      productName: v.product ? v.product.name : 'Unknown',
-      variantLabel: [v.size, v.color].filter(Boolean).join(' / ') || null,
-      stockQuantity: v.stock_quantity,
-      status: computeStockStatus(v),
+    const allOrderItems = (rawOrderItems || []).map((row) => ({
+      order_id: row.order_id,
+      quantity: row.quantity,
+      variant: row.product_cost_price !== undefined
+        ? { product: { cost_price: row.product_cost_price } }
+        : null,
     }));
 
-  // Cash pending: pending gateway settlements + pending COD remittances + unpaid delivered COD orders
-  const pendingSettlementAmt = (pendingSettlements || []).reduce((s, r) => s + Number(r.net_amount || 0), 0);
-  const pendingCodBatchAmt = (pendingCodRemittances || []).reduce(
-    (s, r) => s + Math.max(0, Number(r.expected_amount || 0) - Number(r.received_amount || 0)),
-    0
-  );
-  const unpaidDeliveredCodAmt = currentOrders
-    .filter((o) => o.payment_method === 'cod' && o.payment_status !== 'paid' && o.status === 'delivered')
-    .reduce((s, o) => s + Number(o.total || 0), 0);
-  const cashPending = Math.round((pendingSettlementAmt + pendingCodBatchAmt + unpaidDeliveredCodAmt) * 100) / 100;
+    const variants = (rawVariants || []).map((v) => ({
+      id: v.id,
+      sku: v.sku,
+      size: v.size,
+      color: v.color,
+      stock_quantity: v.stock_quantity,
+      reserved_quantity: v.reserved_quantity,
+      low_stock_threshold: v.low_stock_threshold,
+      product: v.product_name != null ? { name: v.product_name } : null,
+    }));
 
-  // Action Centre queues
-  const now = Date.now();
-  const slaBreachedOrders = currentOrders.filter((o) => {
-    const hrsCreated = (now - new Date(o.created_at).getTime()) / 3_600_000;
-    const hrsUpdated = (now - new Date(o.updated_at).getTime()) / 3_600_000;
-    return (
-      ((o.status === 'pending' || o.status === 'confirmed') && hrsCreated > 24) ||
-      ((o.status === 'packed' || o.status === 'ready_to_ship') && !o.shipped_at && hrsUpdated > 24)
+    const orderItemsByOrder = new Map();
+    for (const item of allOrderItems) {
+      const list = orderItemsByOrder.get(item.order_id) || [];
+      list.push(item);
+      orderItemsByOrder.set(item.order_id, list);
+    }
+
+    const currentOrders = (allPeriodOrders || []).filter((o) => {
+      const created = toIso(o.created_at);
+      return created >= startIso && created <= endIso;
+    });
+    const previousOrders = (allPeriodOrders || []).filter((o) => {
+      const created = toIso(o.created_at);
+      return created >= prevStartIso && created <= prevEndIso;
+    });
+
+    const current = computePeriodMetrics(currentOrders, orderItemsByOrder, allReturns || []);
+    const previous = computePeriodMetrics(previousOrders, orderItemsByOrder, allReturns || []);
+
+    const ordersByStatus = {};
+    for (const order of currentOrders) {
+      ordersByStatus[order.status] = (ordersByStatus[order.status] || 0) + 1;
+    }
+
+    const allLowStock = variants.filter((v) => computeStockStatus(v) !== 'in_stock');
+    const lowStockVariants = allLowStock
+      .sort((a, b) => a.stock_quantity - b.stock_quantity)
+      .slice(0, 6)
+      .map((v) => ({
+        id: v.id,
+        sku: v.sku,
+        productName: v.product ? v.product.name : 'Unknown',
+        variantLabel: [v.size, v.color].filter(Boolean).join(' / ') || null,
+        stockQuantity: v.stock_quantity,
+        status: computeStockStatus(v),
+      }));
+
+    // Cash pending: pending gateway settlements + pending COD remittances + unpaid delivered COD orders
+    const pendingSettlementAmt = (pendingSettlements || []).reduce((s, r) => s + Number(r.net_amount || 0), 0);
+    const pendingCodBatchAmt = (pendingCodRemittances || []).reduce(
+      (s, r) => s + Math.max(0, Number(r.expected_amount || 0) - Number(r.received_amount || 0)),
+      0
     );
-  });
-  const failedPaymentOrders = currentOrders.filter((o) => o.payment_status === 'failed');
-  const pendingReturnsCount = (allReturns || []).filter(
-    (r) => !['refunded', 'rejected', 'exchanged'].includes(r.status)
-  ).length;
+    const unpaidDeliveredCodAmt = currentOrders
+      .filter((o) => o.payment_method === 'cod' && o.payment_status !== 'paid' && o.status === 'delivered')
+      .reduce((s, o) => s + Number(o.total || 0), 0);
+    const cashPending = Math.round((pendingSettlementAmt + pendingCodBatchAmt + unpaidDeliveredCodAmt) * 100) / 100;
 
-  res.json({
-    range,
-    period: { start: startIso, end: endIso, prevStart: prevStartIso, prevEnd: prevEndIso },
-    refreshedAt: new Date().toISOString(),
-    // Backwards-compatible fields + rich Executive KPIs
-    totalOrders: currentOrders.length,
-    totalRevenue: current.netSales,
-    totalCustomers: customerCount || 0,
-    totalActiveProducts: productCount || 0,
-    pendingReturns: pendingReturnsCount,
-    ordersByStatus,
-    lowStockVariants,
-    recentOrders: recentOrders || [],
-    kpis: {
-      gmv: { value: current.gmv, changePct: pctChange(current.gmv, previous.gmv) },
-      netSales: { value: current.netSales, changePct: pctChange(current.netSales, previous.netSales) },
-      orders: { value: current.orderCount, cancelled: current.cancelledCount, changePct: pctChange(current.orderCount, previous.orderCount) },
-      aov: { value: current.aov, changePct: pctChange(current.aov, previous.aov) },
-      contributionMargin: {
-        value: current.contributionMargin,
-        marginPct: current.contributionMarginPct,
-        changePct: pctChange(current.contributionMargin, previous.contributionMargin),
+    // Action Centre queues
+    const now = Date.now();
+    const slaBreachedOrders = currentOrders.filter((o) => {
+      const hrsCreated = (now - new Date(o.created_at).getTime()) / 3_600_000;
+      const hrsUpdated = (now - new Date(o.updated_at).getTime()) / 3_600_000;
+      return (
+        ((o.status === 'pending' || o.status === 'confirmed') && hrsCreated > 24) ||
+        ((o.status === 'packed' || o.status === 'ready_to_ship') && !o.shipped_at && hrsUpdated > 24)
+      );
+    });
+    const failedPaymentOrders = currentOrders.filter((o) => o.payment_status === 'failed');
+    const pendingReturnsCount = (allReturns || []).filter(
+      (r) => !['refunded', 'rejected', 'exchanged'].includes(r.status)
+    ).length;
+
+    res.json({
+      range,
+      period: { start: startIso, end: endIso, prevStart: prevStartIso, prevEnd: prevEndIso },
+      refreshedAt: new Date().toISOString(),
+      // Backwards-compatible fields + rich Executive KPIs
+      totalOrders: currentOrders.length,
+      totalRevenue: current.netSales,
+      totalCustomers: customerCount,
+      totalActiveProducts: productCount,
+      pendingReturns: pendingReturnsCount,
+      ordersByStatus,
+      lowStockVariants,
+      recentOrders: recentOrders || [],
+      kpis: {
+        gmv: { value: current.gmv, changePct: pctChange(current.gmv, previous.gmv) },
+        netSales: { value: current.netSales, changePct: pctChange(current.netSales, previous.netSales) },
+        orders: { value: current.orderCount, cancelled: current.cancelledCount, changePct: pctChange(current.orderCount, previous.orderCount) },
+        aov: { value: current.aov, changePct: pctChange(current.aov, previous.aov) },
+        contributionMargin: {
+          value: current.contributionMargin,
+          marginPct: current.contributionMarginPct,
+          changePct: pctChange(current.contributionMargin, previous.contributionMargin),
+        },
+        repeatRate: { value: current.repeatRate, changePct: pctChange(current.repeatRate, previous.repeatRate) },
+        rtoRate: { value: current.rtoRate, changePct: pctChange(current.rtoRate, previous.rtoRate) },
+        stockRisk: { value: allLowStock.length, outOfStock: allLowStock.filter((v) => computeStockStatus(v) === 'out_of_stock').length },
+        cashPending: { value: cashPending },
       },
-      repeatRate: { value: current.repeatRate, changePct: pctChange(current.repeatRate, previous.repeatRate) },
-      rtoRate: { value: current.rtoRate, changePct: pctChange(current.rtoRate, previous.rtoRate) },
-      stockRisk: { value: allLowStock.length, outOfStock: allLowStock.filter((v) => computeStockStatus(v) === 'out_of_stock').length },
-      cashPending: { value: cashPending },
-    },
-    actionCentre: {
-      slaBreachedCount: slaBreachedOrders.length,
-      failedPaymentsCount: failedPaymentOrders.length,
-      pendingRefundsCount: (pendingRefundRows || []).length,
-      pendingReturnsCount,
-      openNdrCount: (openNdrRows || []).length,
-      lowStockCount: allLowStock.length,
-    },
-  });
+      actionCentre: {
+        slaBreachedCount: slaBreachedOrders.length,
+        failedPaymentsCount: failedPaymentOrders.length,
+        pendingRefundsCount: (pendingRefundRows || []).length,
+        pendingReturnsCount,
+        openNdrCount: (openNdrRows || []).length,
+        lowStockCount: allLowStock.length,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 export default router;

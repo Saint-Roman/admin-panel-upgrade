@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { uploadImage, isConfigured, validateImageDataUri } from '../lib/cloudinary.js';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requirePermission } from '../lib/inventoryLedger.js';
 
 const router = Router();
@@ -32,18 +32,26 @@ router.post('/image', requireAuth, requirePermission('products.edit'), async (re
   try {
     const uploaded = await uploadImage(validated.dataUri, folder || 'saint-roman');
 
-    const { error } = await supabaseAdmin.from('media_assets').insert({
-      url: uploaded.url,
-      public_id: uploaded.public_id,
-      original_filename: filename ? String(filename).slice(0, 255) : null,
-      folder: folder || 'saint-roman',
-      format: uploaded.format,
-      bytes: uploaded.bytes,
-      width: uploaded.width,
-      height: uploaded.height,
-      uploaded_by: req.user?.email || null,
-    });
-    if (error) console.error('[upload] media_assets insert failed:', error.message);
+    try {
+      await query(
+        `INSERT INTO media_assets (
+           url, public_id, original_filename, folder, format, bytes, width, height, uploaded_by
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          uploaded.url,
+          uploaded.public_id,
+          filename ? String(filename).slice(0, 255) : null,
+          folder || 'saint-roman',
+          uploaded.format,
+          uploaded.bytes,
+          uploaded.width,
+          uploaded.height,
+          req.user?.email || null,
+        ]
+      );
+    } catch (error) {
+      console.error('[upload] media_assets insert failed:', error.message);
+    }
 
     res.json({ url: uploaded.url });
   } catch (err) {

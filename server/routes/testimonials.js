@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { logAudit } from '../lib/audit.js';
@@ -19,51 +19,103 @@ const testimonialSchema = z.object({
   approval_status: z.enum(['pending', 'approved', 'rejected']).optional().default('approved'),
 });
 
+const TESTIMONIAL_COLUMNS = [
+  'quote',
+  'author_name',
+  'author_role',
+  'author_image_url',
+  'rating',
+  'sort_order',
+  'is_active',
+  'approval_status',
+];
+
 router.get('/', async (req, res) => {
-  const { data, error } = await supabaseAdmin.from('testimonials').select('*').order('sort_order', { ascending: true });
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ testimonials: data ?? [], total: (data ?? []).length });
+  try {
+    const { rows } = await query('SELECT * FROM testimonials ORDER BY sort_order ASC');
+    res.json({ testimonials: rows ?? [], total: (rows ?? []).length });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 router.post('/', validateBody(testimonialSchema), async (req, res) => {
-  const { data, error } = await supabaseAdmin.from('testimonials').insert(req.body).select().single();
-  if (error) return res.status(400).json({ error: error.message });
-  res.status(201).json({ testimonial: data });
+  try {
+    const cols = [];
+    const vals = [];
+    for (const col of TESTIMONIAL_COLUMNS) {
+      if (req.body[col] !== undefined) {
+        cols.push(col);
+        vals.push(req.body[col]);
+      }
+    }
+    const placeholders = cols.map((_, idx) => `$${idx + 1}`).join(', ');
+    const { rows } = await query(
+      `INSERT INTO testimonials (${cols.join(', ')}) VALUES (${placeholders}) RETURNING *`,
+      vals
+    );
+    res.status(201).json({ testimonial: rows[0] });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 });
 
 router.put('/:id', validateBody(testimonialSchema.partial()), async (req, res) => {
-  const { data: before } = await supabaseAdmin.from('testimonials').select('approval_status, is_active').eq('id', req.params.id).maybeSingle();
-  const { data, error } = await supabaseAdmin
-    .from('testimonials')
-    .update({ ...req.body, updated_at: new Date().toISOString() })
-    .eq('id', req.params.id)
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message });
+  try {
+    const { rows: beforeRows } = await query(
+      'SELECT approval_status, is_active FROM testimonials WHERE id = $1 LIMIT 1',
+      [req.params.id]
+    );
+    const before = beforeRows[0] ?? null;
 
-  await logAudit({
-    actorEmail: req.user.email,
-    actorRole: req.user.role,
-    action:
-      req.body.approval_status === 'approved'
-        ? 'testimonial_approved'
-        : req.body.approval_status === 'rejected'
-        ? 'testimonial_rejected'
-        : 'testimonial_updated',
-    entityType: 'testimonial',
-    entityId: data.id,
-    before,
-    after: { approval_status: data.approval_status, is_active: data.is_active },
-    ip: req.ip,
-  });
+    const setClauses = [];
+    const vals = [];
+    for (const col of TESTIMONIAL_COLUMNS) {
+      if (req.body[col] !== undefined) {
+        vals.push(req.body[col]);
+        setClauses.push(`${col} = $${vals.length}`);
+      }
+    }
+    vals.push(new Date().toISOString());
+    setClauses.push(`updated_at = $${vals.length}`);
+    vals.push(req.params.id);
 
-  res.json({ testimonial: data });
+    const { rows } = await query(
+      `UPDATE testimonials SET ${setClauses.join(', ')} WHERE id = $${vals.length} RETURNING *`,
+      vals
+    );
+    const data = rows[0];
+    if (!data) return res.status(400).json({ error: 'Testimonial not found' });
+
+    await logAudit({
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action:
+        req.body.approval_status === 'approved'
+          ? 'testimonial_approved'
+          : req.body.approval_status === 'rejected'
+          ? 'testimonial_rejected'
+          : 'testimonial_updated',
+      entityType: 'testimonial',
+      entityId: data.id,
+      before,
+      after: { approval_status: data.approval_status, is_active: data.is_active },
+      ip: req.ip,
+    });
+
+    res.json({ testimonial: data });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 });
 
 router.delete('/:id', async (req, res) => {
-  const { error } = await supabaseAdmin.from('testimonials').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message });
-  res.status(204).send();
+  try {
+    await query('DELETE FROM testimonials WHERE id = $1', [req.params.id]);
+    res.status(204).send();
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 });
 
 export default router;

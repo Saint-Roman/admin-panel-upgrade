@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { logAudit } from '../lib/audit.js';
 import { requirePermission } from '../lib/inventoryLedger.js';
@@ -12,15 +12,30 @@ const VALID_MODERATION_STATUSES = ['pending', 'approved', 'rejected', 'reported'
 router.get('/', requireAuth, requirePermission('products.view'), async (req, res) => {
   const { product_id, status, rating, verified, search } = req.query;
 
-  let query = supabaseAdmin
-    .from('product_reviews')
-    .select('*, product:products(id, name, slug, image_url)')
-    .order('created_at', { ascending: false });
-
-  if (product_id) query = query.eq('product_id', product_id);
-
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
+  let data;
+  try {
+    const params = [];
+    let whereSql = '';
+    if (product_id) {
+      params.push(product_id);
+      whereSql = 'WHERE r.product_id = $1';
+    }
+    const { rows } = await query(
+      `SELECT r.*,
+              p.id AS _p_id, p.name AS _p_name, p.slug AS _p_slug, p.image_url AS _p_image_url
+       FROM product_reviews r
+       LEFT JOIN products p ON p.id = r.product_id
+       ${whereSql}
+       ORDER BY r.created_at DESC`,
+      params
+    );
+    data = rows.map(({ _p_id, _p_name, _p_slug, _p_image_url, ...rest }) => ({
+      ...rest,
+      product: _p_id ? { id: _p_id, name: _p_name, slug: _p_slug, image_url: _p_image_url } : null,
+    }));
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 
   const normalized = (data || []).map((r) => ({
     ...r,
@@ -91,26 +106,31 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
         ? 'pending'
         : 'approved';
 
-  const { data, error } = await supabaseAdmin
-    .from('product_reviews')
-    .insert({
-      product_id,
-      author_name: author_name.trim(),
-      rating: numRating,
-      title: title ? String(title).trim() : null,
-      body: body ? String(body).trim() : null,
-      is_published: modStatus === 'approved',
-      moderation_status: modStatus,
-      rejection_reason: rejection_reason ? String(rejection_reason).trim() : null,
-      fit_feedback: fit_feedback || null,
-      moderated_by: req.user.email,
-      moderated_at: new Date().toISOString(),
-    })
-    .select()
-    .single();
-
-  if (error) return res.status(400).json({ error: error.message });
-  res.status(201).json({ review: data });
+  try {
+    const { rows } = await query(
+      `INSERT INTO product_reviews (
+         product_id, author_name, rating, title, body, is_published,
+         moderation_status, rejection_reason, fit_feedback, moderated_by, moderated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING *`,
+      [
+        product_id,
+        author_name.trim(),
+        numRating,
+        title ? String(title).trim() : null,
+        body ? String(body).trim() : null,
+        modStatus === 'approved',
+        modStatus,
+        rejection_reason ? String(rejection_reason).trim() : null,
+        fit_feedback || null,
+        req.user.email,
+        new Date().toISOString(),
+      ]
+    );
+    res.status(201).json({ review: rows[0] });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 });
 
 router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
@@ -152,14 +172,20 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
     return res.status(400).json({ error: 'No valid review fields provided' });
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('product_reviews')
-    .update(patch)
-    .eq('id', req.params.id)
-    .select()
-    .single();
-
-  if (error) return res.status(400).json({ error: error.message });
+  let data;
+  try {
+    const entries = Object.entries(patch);
+    const setClauses = entries.map(([col], idx) => `"${col}" = $${idx + 1}`).join(', ');
+    const values = [...entries.map(([, val]) => val), req.params.id];
+    const { rows } = await query(
+      `UPDATE product_reviews SET ${setClauses} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Review not found' });
+    data = rows[0];
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,
@@ -178,17 +204,16 @@ router.post('/bulk', requireAuth, requirePermission('products.edit'), async (req
     return res.status(400).json({ error: 'ids array and valid moderation_status are required' });
   }
 
-  const { error } = await supabaseAdmin
-    .from('product_reviews')
-    .update({
-      moderation_status,
-      is_published: moderation_status === 'approved',
-      moderated_by: req.user.email,
-      moderated_at: new Date().toISOString(),
-    })
-    .in('id', ids);
-
-  if (error) return res.status(400).json({ error: error.message });
+  try {
+    await query(
+      `UPDATE product_reviews
+       SET moderation_status = $1, is_published = $2, moderated_by = $3, moderated_at = $4
+       WHERE id = ANY($5::uuid[])`,
+      [moderation_status, moderation_status === 'approved', req.user.email, new Date().toISOString(), ids]
+    );
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,
@@ -202,8 +227,11 @@ router.post('/bulk', requireAuth, requirePermission('products.edit'), async (req
 });
 
 router.delete('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
-  const { error } = await supabaseAdmin.from('product_reviews').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message });
+  try {
+    await query('DELETE FROM product_reviews WHERE id = $1', [req.params.id]);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,

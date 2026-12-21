@@ -42,6 +42,7 @@ interface CommsStatus {
     provider: string
     configured: boolean
     from: string | null
+    message?: string | null
     consented_customers_count: number
     newsletter_subscribers_count: number
     templates: EmailTemplate[]
@@ -267,7 +268,11 @@ export function CommunicationsPage() {
                   <Mail className="h-4 w-4 text-primary" /> Email Service ({data.email.provider})
                 </CardTitle>
                 <Badge variant={data.email.configured ? 'default' : 'destructive'}>
-                  {data.email.configured ? 'Connected' : 'Not Configured'}
+                  {data.email.configured
+                    ? 'Connected'
+                    : data.email.status === 'unsupported_provider'
+                    ? 'Unsupported Provider'
+                    : 'Not Configured'}
                 </Badge>
               </div>
               <CardDescription>
@@ -275,7 +280,11 @@ export function CommunicationsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{data.email.from ? `From: ${data.email.from}` : 'Set RESEND_API_KEY & EMAIL_FROM in server/.env'}</span>
+              <span>
+                {data.email.configured && data.email.from
+                  ? `From: ${data.email.from}`
+                  : data.email.message || 'Set BREVO_API_KEY (or RESEND_API_KEY) & EMAIL_FROM in server/.env'}
+              </span>
               <Button size="sm" variant="outline" onClick={handleTestEmail} disabled={testingEmail}>
                 {testingEmail ? 'Testing…' : 'Test connection'}
               </Button>

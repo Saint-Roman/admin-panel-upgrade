@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { supabaseAnon, supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth, SESSION_TIMEOUT_MINUTES } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { logAudit } from '../lib/audit.js';
@@ -68,32 +69,30 @@ router.post('/session/start', requireAuth, async (req, res) => {
 
   let sessionId = null;
   try {
-    const { data: created } = await supabaseAdmin
-      .from('employee_sessions')
-      .insert({
-        profile_id: req.user.id,
-        employee_id: req.user.employee_id || null,
-        employee_name: req.user.full_name || req.user.email,
-        actor_email: req.user.email,
-        team_id: req.user.team_id || null,
-        status: 'active',
-        login_at: now.toISOString(),
-        last_activity_at: now.toISOString(),
-        expires_at: expiresAt,
-        ip_address: ip,
-        user_agent: userAgent,
-      })
-      .select('id')
-      .single();
-    sessionId = created?.id || null;
+    const { rows } = await query(
+      `INSERT INTO employee_sessions (
+        profile_id, employee_id, employee_name, actor_email, team_id,
+        status, login_at, last_activity_at, expires_at, ip_address, user_agent
+      ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $6, $7, $8, $9)
+      RETURNING id`,
+      [
+        req.user.id,
+        req.user.employee_id || null,
+        req.user.full_name || req.user.email,
+        req.user.email,
+        req.user.team_id || null,
+        now.toISOString(),
+        expiresAt,
+        ip,
+        userAgent,
+      ]
+    );
+    sessionId = rows[0]?.id || null;
 
-    await supabaseAdmin
-      .from('profiles')
-      .update({
-        last_login_at: now.toISOString(),
-        last_activity_at: now.toISOString(),
-      })
-      .eq('id', req.user.id);
+    await query(
+      `UPDATE profiles SET last_login_at = $1, last_activity_at = $1 WHERE id = $2`,
+      [now.toISOString(), req.user.id]
+    );
   } catch {
     // Graceful fallback if phase25 migration hasn't been applied yet
   }
@@ -138,18 +137,20 @@ router.post('/log-failed-login', async (req, res) => {
   const now = new Date().toISOString();
 
   try {
-    await supabaseAdmin.from('employee_sessions').insert({
-      actor_email: email || null,
-      employee_name: email || 'Unknown',
-      status: 'failed',
-      login_at: now,
-      last_activity_at: now,
-      expires_at: now,
-      duration_seconds: 0,
-      ip_address: ip,
-      user_agent: userAgent,
-      failure_reason: reason,
-    });
+    await query(
+      `INSERT INTO employee_sessions (
+        actor_email, employee_name, status, login_at, last_activity_at,
+        expires_at, duration_seconds, ip_address, user_agent, failure_reason
+      ) VALUES ($1, $2, 'failed', $3, $3, $3, 0, $4, $5, $6)`,
+      [
+        email || null,
+        email || 'Unknown',
+        now,
+        ip,
+        userAgent,
+        reason,
+      ]
+    );
   } catch {
     // ignore if table not migrated yet
   }
@@ -166,21 +167,34 @@ router.post('/log-failed-login', async (req, res) => {
   res.json({ recorded: true });
 });
 
-// Sliding 1-hour inactivity heartbeat — keeps active employees signed in, expires inactive ones
-router.post('/session/heartbeat', requireAuth, async (req, res) => {
+// Sliding 1-hour inactivity heartbeat — keeps active employees signed in, expires inactive ones.
+// Exported for unit testing transient AWS RDS error resilience.
+export async function handleSessionHeartbeat(req, res, { dbQuery = query, auditLogger = logAudit } = {}) {
   const sessionId = req.body?.session_id;
   if (!sessionId) {
     return res.json({ active: true, timeout_minutes: SESSION_TIMEOUT_MINUTES });
   }
 
-  const { data: sess, error } = await supabaseAdmin
-    .from('employee_sessions')
-    .select('id, profile_id, status, login_at, expires_at')
-    .eq('id', sessionId)
-    .eq('profile_id', req.user.id)
-    .maybeSingle();
+  let sess = null;
+  try {
+    const { rows } = await dbQuery(
+      `SELECT id, profile_id, status, login_at, expires_at
+       FROM employee_sessions
+       WHERE id = $1 AND profile_id = $2
+       LIMIT 1`,
+      [sessionId, req.user.id]
+    );
+    sess = rows[0] ?? null;
+  } catch (err) {
+    console.error('[auth] Session heartbeat lookup failed (transient DB error):', err?.message || err);
+    return res.status(503).json({
+      error: 'Temporary database error while checking session',
+      code: 'DB_UNAVAILABLE',
+      retryable: true,
+    });
+  }
 
-  if (error || !sess) {
+  if (!sess) {
     return res.json({ active: true, timeout_minutes: SESSION_TIMEOUT_MINUTES });
   }
 
@@ -194,24 +208,26 @@ router.post('/session/heartbeat', requireAuth, async (req, res) => {
 
   if (sess.status !== 'active' || new Date(sess.expires_at).getTime() <= now.getTime()) {
     if (sess.status === 'active') {
-      await supabaseAdmin
-        .from('employee_sessions')
-        .update({
-          status: 'expired',
-          logout_at: now.toISOString(),
-          duration_seconds: computeDurationSeconds(sess.login_at, now),
-        })
-        .eq('id', sess.id);
+      try {
+        await dbQuery(
+          `UPDATE employee_sessions
+           SET status = 'expired', logout_at = $1, duration_seconds = $2
+           WHERE id = $3`,
+          [now.toISOString(), computeDurationSeconds(sess.login_at, now), sess.id]
+        );
 
-      await logAudit({
-        actorEmail: req.user.email,
-        actorRole: req.user.role,
-        action: 'session_expired',
-        entityType: 'auth',
-        entityId: sess.id,
-        reason: '1-hour inactivity timeout',
-        ip: getClientIp(req),
-      });
+        await auditLogger({
+          actorEmail: req.user.email,
+          actorRole: req.user.role,
+          action: 'session_expired',
+          entityType: 'auth',
+          entityId: sess.id,
+          reason: '1-hour inactivity timeout',
+          ip: getClientIp(req),
+        });
+      } catch (err) {
+        console.error('[auth] Failed to persist expired session state:', err?.message || err);
+      }
     }
 
     return res.status(401).json({
@@ -221,19 +237,32 @@ router.post('/session/heartbeat', requireAuth, async (req, res) => {
   }
 
   const nextExpiry = new Date(now.getTime() + SESSION_TIMEOUT_MS).toISOString();
-  await Promise.all([
-    supabaseAdmin
-      .from('employee_sessions')
-      .update({ last_activity_at: now.toISOString(), expires_at: nextExpiry })
-      .eq('id', sess.id),
-    supabaseAdmin
-      .from('profiles')
-      .update({ last_activity_at: now.toISOString() })
-      .eq('id', req.user.id),
-  ]);
+  try {
+    await Promise.all([
+      dbQuery(
+        `UPDATE employee_sessions
+         SET last_activity_at = $1, expires_at = $2
+         WHERE id = $3`,
+        [now.toISOString(), nextExpiry, sess.id]
+      ),
+      dbQuery(
+        `UPDATE profiles SET last_activity_at = $1 WHERE id = $2`,
+        [now.toISOString(), req.user.id]
+      ),
+    ]);
+  } catch (err) {
+    console.error('[auth] Session heartbeat update failed (transient DB error):', err?.message || err);
+    return res.status(503).json({
+      error: 'Temporary database error while refreshing session',
+      code: 'DB_UNAVAILABLE',
+      retryable: true,
+    });
+  }
 
-  res.json({ active: true, expires_at: nextExpiry, timeout_minutes: SESSION_TIMEOUT_MINUTES });
-});
+  return res.json({ active: true, expires_at: nextExpiry, timeout_minutes: SESSION_TIMEOUT_MINUTES });
+}
+
+router.post('/session/heartbeat', requireAuth, (req, res) => handleSessionHeartbeat(req, res));
 
 // Explicit inactivity expiration endpoint called by client idle timer
 router.post('/session/expire', requireAuth, async (req, res) => {
@@ -241,22 +270,26 @@ router.post('/session/expire', requireAuth, async (req, res) => {
   const now = new Date();
 
   if (sessionId) {
-    const { data: sess } = await supabaseAdmin
-      .from('employee_sessions')
-      .select('id, login_at, status')
-      .eq('id', sessionId)
-      .eq('profile_id', req.user.id)
-      .maybeSingle();
+    try {
+      const { rows } = await query(
+        `SELECT id, login_at, status
+         FROM employee_sessions
+         WHERE id = $1 AND profile_id = $2
+         LIMIT 1`,
+        [sessionId, req.user.id]
+      );
+      const sess = rows[0] ?? null;
 
-    if (sess && sess.status === 'active') {
-      await supabaseAdmin
-        .from('employee_sessions')
-        .update({
-          status: 'expired',
-          logout_at: now.toISOString(),
-          duration_seconds: computeDurationSeconds(sess.login_at, now),
-        })
-        .eq('id', sess.id);
+      if (sess && sess.status === 'active') {
+        await query(
+          `UPDATE employee_sessions
+           SET status = 'expired', logout_at = $1, duration_seconds = $2
+           WHERE id = $3`,
+          [now.toISOString(), computeDurationSeconds(sess.login_at, now), sess.id]
+        );
+      }
+    } catch {
+      // ignore if session lookup fails during expiration
     }
   }
 
@@ -279,22 +312,26 @@ router.post('/session/logout', requireAuth, async (req, res) => {
   const now = new Date();
 
   if (sessionId) {
-    const { data: sess } = await supabaseAdmin
-      .from('employee_sessions')
-      .select('id, login_at, status')
-      .eq('id', sessionId)
-      .eq('profile_id', req.user.id)
-      .maybeSingle();
+    try {
+      const { rows } = await query(
+        `SELECT id, login_at, status
+         FROM employee_sessions
+         WHERE id = $1 AND profile_id = $2
+         LIMIT 1`,
+        [sessionId, req.user.id]
+      );
+      const sess = rows[0] ?? null;
 
-    if (sess && sess.status === 'active') {
-      await supabaseAdmin
-        .from('employee_sessions')
-        .update({
-          status: 'logged_out',
-          logout_at: now.toISOString(),
-          duration_seconds: computeDurationSeconds(sess.login_at, now),
-        })
-        .eq('id', sess.id);
+      if (sess && sess.status === 'active') {
+        await query(
+          `UPDATE employee_sessions
+           SET status = 'logged_out', logout_at = $1, duration_seconds = $2
+           WHERE id = $3`,
+          [now.toISOString(), computeDurationSeconds(sess.login_at, now), sess.id]
+        );
+      }
+    } catch {
+      // ignore if session lookup fails during logout
     }
   }
 
@@ -318,10 +355,10 @@ router.post('/complete-password-setup', requireAuth, validateBody(passwordSetupS
     return res.status(400).json({ error: error.message, code: 'PASSWORD_UPDATE_FAILED' });
   }
 
-  await supabaseAdmin
-    .from('profiles')
-    .update({ must_change_password: false, updated_at: new Date().toISOString() })
-    .eq('id', req.user.id);
+  await query(
+    `UPDATE profiles SET must_change_password = false, updated_at = $1 WHERE id = $2`,
+    [new Date().toISOString(), req.user.id]
+  );
 
   await logAudit({
     actorEmail: req.user.email,

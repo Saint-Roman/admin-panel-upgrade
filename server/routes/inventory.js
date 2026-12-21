@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { computeAvailableStock, computeStockStatus } from '../lib/stockStatus.js';
 import { adjustStock, requirePermission } from '../lib/inventoryLedger.js';
@@ -7,13 +8,42 @@ import { logAudit } from '../lib/audit.js';
 
 const router = Router();
 
-function applyFilters(query, { category }) {
-  if (category) query = query.eq('products.category_id', category);
-  return query;
-}
+async function fetchVariantsWithProducts({ category, orderByStock = false } = {}) {
+  const params = [];
+  let whereSql = '';
+  if (category) {
+    params.push(category);
+    whereSql = 'WHERE p.category_id = $1';
+  }
+  const orderSql = orderByStock ? 'ORDER BY pv.stock_quantity ASC' : '';
+  const { rows } = await query(
+    `SELECT pv.id, pv.sku, pv.barcode, pv.size, pv.cup_size, pv.color, pv.price,
+            pv.stock_quantity, pv.reserved_quantity, pv.inbound_quantity,
+            pv.damaged_quantity, pv.quarantined_quantity, pv.safety_stock,
+            pv.lead_time_days, pv.low_stock_threshold,
+            pv.reorder_override_qty, pv.reorder_override_reason,
+            pv.reorder_override_at, pv.reorder_override_by,
+            p.id AS _p_id, p.name AS _p_name, p.image_url AS _p_image_url, p.category_id AS _p_category_id,
+            c.id AS _c_id, c.name AS _c_name
+     FROM product_variants pv
+     INNER JOIN products p ON p.id = pv.product_id
+     LEFT JOIN categories c ON c.id = p.category_id
+     ${whereSql}
+     ${orderSql}`,
+    params
+  );
 
-const VARIANT_SELECT =
-  'id, sku, barcode, size, cup_size, color, price, stock_quantity, reserved_quantity, inbound_quantity, damaged_quantity, quarantined_quantity, safety_stock, lead_time_days, low_stock_threshold, reorder_override_qty, reorder_override_reason, reorder_override_at, reorder_override_by, products!inner(id, name, image_url, category_id, category:categories(id, name))';
+  return rows.map(({ _p_id, _p_name, _p_image_url, _p_category_id, _c_id, _c_name, ...rest }) => ({
+    ...rest,
+    products: {
+      id: _p_id,
+      name: _p_name,
+      image_url: _p_image_url,
+      category_id: _p_category_id,
+      category: _c_id ? { id: _c_id, name: _c_name } : null,
+    },
+  }));
+}
 
 function decorate(variant, demand30dByVariant) {
   const { products: product, ...rest } = variant;
@@ -48,31 +78,32 @@ router.get('/', requireAuth, requirePermission('inventory.view'), async (req, re
   const { search, category, stock_status } = req.query;
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
-  let query = applyFilters(supabaseAdmin.from('product_variants').select(VARIANT_SELECT), { category }).order(
-    'stock_quantity',
-    { ascending: true }
-  );
-
-  const [{ data, error }, { data: recentOrderItems, error: orderItemsErr }] = await Promise.all([
-    query,
-    supabaseAdmin
-      .from('order_items')
-      .select('variant_id, quantity, created_at, orders!inner(status)')
-      .neq('orders.status', 'cancelled')
-      .gte('created_at', thirtyDaysAgo),
-  ]);
-
-  if (error) return res.status(500).json({ error: error.message });
+  let data;
+  let recentOrderItems = [];
+  try {
+    const [variantRows, orderItemsRes] = await Promise.all([
+      fetchVariantsWithProducts({ category, orderByStock: true }),
+      query(
+        `SELECT oi.variant_id, oi.quantity, oi.created_at
+         FROM order_items oi
+         INNER JOIN orders o ON o.id = oi.order_id
+         WHERE o.status <> 'cancelled' AND oi.created_at >= $1`,
+        [thirtyDaysAgo]
+      ).catch(() => ({ rows: [] })),
+    ]);
+    data = variantRows;
+    recentOrderItems = orderItemsRes.rows || [];
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 
   const demand30dByVariant = new Map();
-  if (!orderItemsErr) {
-    for (const row of recentOrderItems || []) {
-      if (!row.variant_id) continue;
-      demand30dByVariant.set(
-        row.variant_id,
-        (demand30dByVariant.get(row.variant_id) || 0) + Math.max(0, Number(row.quantity || 0))
-      );
-    }
+  for (const row of recentOrderItems) {
+    if (!row.variant_id) continue;
+    demand30dByVariant.set(
+      row.variant_id,
+      (demand30dByVariant.get(row.variant_id) || 0) + Math.max(0, Number(row.quantity || 0))
+    );
   }
 
   let variants = (data || []).map((v) => decorate(v, demand30dByVariant));
@@ -103,12 +134,37 @@ router.get('/', requireAuth, requirePermission('inventory.view'), async (req, re
 });
 
 router.get('/back-in-stock', requireAuth, requirePermission('inventory.view'), async (_req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('back_in_stock_alerts')
-    .select('*, variant:product_variants(id, sku, size, cup_size, color, stock_quantity, products(id, name))')
-    .order('created_at', { ascending: false });
-
-  if (error) return res.status(500).json({ error: error.message });
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT b.*,
+              pv.id AS _v_id, pv.sku AS _v_sku, pv.size AS _v_size, pv.cup_size AS _v_cup_size,
+              pv.color AS _v_color, pv.stock_quantity AS _v_stock_quantity,
+              p.id AS _p_id, p.name AS _p_name
+       FROM back_in_stock_alerts b
+       LEFT JOIN product_variants pv ON pv.id = b.variant_id
+       LEFT JOIN products p ON p.id = pv.product_id
+       ORDER BY b.created_at DESC`
+    );
+    data = rows.map(
+      ({ _v_id, _v_sku, _v_size, _v_cup_size, _v_color, _v_stock_quantity, _p_id, _p_name, ...rest }) => ({
+        ...rest,
+        variant: _v_id
+          ? {
+              id: _v_id,
+              sku: _v_sku,
+              size: _v_size,
+              cup_size: _v_cup_size,
+              color: _v_color,
+              stock_quantity: _v_stock_quantity,
+              products: _p_id ? { id: _p_id, name: _p_name } : null,
+            }
+          : null,
+      })
+    );
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 
   const byVariant = new Map();
   const bySize = new Map();
@@ -145,17 +201,24 @@ router.get('/back-in-stock', requireAuth, requirePermission('inventory.view'), a
 router.get('/dead-stock-size-run', requireAuth, requirePermission('inventory.view'), async (_req, res) => {
   const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
 
-  const [{ data: variants, error: vErr }, { data: recentSales, error: sErr }] = await Promise.all([
-    supabaseAdmin.from('product_variants').select(VARIANT_SELECT),
-    supabaseAdmin
-      .from('order_items')
-      .select('variant_id, quantity, orders!inner(status)')
-      .neq('orders.status', 'cancelled')
-      .gte('created_at', sixtyDaysAgo),
-  ]);
-
-  if (vErr) return res.status(500).json({ error: vErr.message });
-  if (sErr) return res.status(500).json({ error: sErr.message });
+  let variants;
+  let recentSales;
+  try {
+    const [variantRows, salesRes] = await Promise.all([
+      fetchVariantsWithProducts(),
+      query(
+        `SELECT oi.variant_id, oi.quantity
+         FROM order_items oi
+         INNER JOIN orders o ON o.id = oi.order_id
+         WHERE o.status <> 'cancelled' AND oi.created_at >= $1`,
+        [sixtyDaysAgo]
+      ),
+    ]);
+    variants = variantRows;
+    recentSales = salesRes.rows || [];
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
   const sold60dByVariant = new Map();
   for (const row of recentSales || []) {
@@ -230,19 +293,26 @@ router.get('/dead-stock-size-run', requireAuth, requirePermission('inventory.vie
 });
 
 router.get('/:variantId/history', requireAuth, requirePermission('inventory.view'), async (req, res) => {
-  const [{ data: adjustments, error }, { data: variantRow, error: varErr }, { data: usersData }] = await Promise.all([
-    supabaseAdmin
-      .from('inventory_adjustments')
-      .select('*')
-      .eq('variant_id', req.params.variantId)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true }),
-    supabaseAdmin.from('product_variants').select('id, stock_quantity').eq('id', req.params.variantId).maybeSingle(),
-    supabaseAdmin.auth.admin.listUsers().catch(() => ({ data: { users: [] } })),
-  ]);
-
-  if (error) return res.status(500).json({ error: error.message });
-  if (varErr) return res.status(500).json({ error: varErr.message });
+  let adjustments;
+  let variantRow;
+  let usersData;
+  try {
+    const [adjRes, varRes, authRes] = await Promise.all([
+      query(
+        `SELECT * FROM inventory_adjustments
+         WHERE variant_id = $1
+         ORDER BY created_at ASC, id ASC`,
+        [req.params.variantId]
+      ),
+      query('SELECT id, stock_quantity FROM product_variants WHERE id = $1 LIMIT 1', [req.params.variantId]),
+      supabaseAdmin.auth.admin.listUsers().catch(() => ({ data: { users: [] } })),
+    ]);
+    adjustments = adjRes.rows || [];
+    variantRow = varRes.rows[0] ?? null;
+    usersData = authRes.data;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
   const emailById = new Map((usersData?.users || []).map((u) => [u.id, u.email]));
 
@@ -299,14 +369,31 @@ router.put('/:variantId/reorder-override', requireAuth, requirePermission('inven
     updated_at: new Date().toISOString(),
   };
 
-  const { data, error } = await supabaseAdmin
-    .from('product_variants')
-    .update(updates)
-    .eq('id', req.params.variantId)
-    .select()
-    .single();
-
-  if (error) return res.status(400).json({ error: error.message });
+  let data;
+  try {
+    const { rows } = await query(
+      `UPDATE product_variants
+       SET reorder_override_qty = $1,
+           reorder_override_reason = $2,
+           reorder_override_at = $3,
+           reorder_override_by = $4,
+           updated_at = $5
+       WHERE id = $6
+       RETURNING *`,
+      [
+        updates.reorder_override_qty,
+        updates.reorder_override_reason,
+        updates.reorder_override_at,
+        updates.reorder_override_by,
+        updates.updated_at,
+        req.params.variantId,
+      ]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Variant not found' });
+    data = rows[0];
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user?.email,
@@ -330,15 +417,19 @@ router.put('/:variantId/threshold', requireAuth, requirePermission('inventory.ad
       .json({ error: 'low_stock_threshold must be a non-negative number, or empty to reset to the default' });
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('product_variants')
-    .update({ low_stock_threshold: value, updated_at: new Date().toISOString() })
-    .eq('id', req.params.variantId)
-    .select()
-    .single();
-
-  if (error) return res.status(400).json({ error: error.message });
-  res.json({ variant: data });
+  try {
+    const { rows } = await query(
+      `UPDATE product_variants
+       SET low_stock_threshold = $1, updated_at = $2
+       WHERE id = $3
+       RETURNING *`,
+      [value, new Date().toISOString(), req.params.variantId]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Variant not found' });
+    res.json({ variant: rows[0] });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 });
 
 router.put('/:variantId/planning', requireAuth, requirePermission('inventory.adjust'), async (req, res) => {
@@ -370,14 +461,20 @@ router.put('/:variantId/planning', requireAuth, requirePermission('inventory.adj
     updates.lead_time_days = Math.floor(val);
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('product_variants')
-    .update(updates)
-    .eq('id', req.params.variantId)
-    .select()
-    .single();
-
-  if (error) return res.status(400).json({ error: error.message });
+  let data;
+  try {
+    const entries = Object.entries(updates);
+    const setClauses = entries.map(([col], idx) => `"${col}" = $${idx + 1}`).join(', ');
+    const values = [...entries.map(([, val]) => val), req.params.variantId];
+    const { rows } = await query(
+      `UPDATE product_variants SET ${setClauses} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Variant not found' });
+    data = rows[0];
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,

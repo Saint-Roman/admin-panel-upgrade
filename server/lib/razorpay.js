@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { validateCoupon } from './coupons.js';
 import { logAudit } from './audit.js';
 
@@ -146,13 +146,20 @@ export function generateOrderNumber() {
 export async function calculateShippingFee(subtotal, coupon = null) {
   if (coupon && coupon.type === 'free_shipping') return 0;
 
-  const { data: rates, error } = await supabaseAdmin
-    .from('shipping_rates')
-    .select('min_order, rate, free_above, active')
-    .eq('active', true)
-    .order('min_order', { ascending: false });
+  let rates = [];
+  try {
+    const { rows } = await query(
+      `SELECT min_order, rate, free_above, active
+       FROM shipping_rates
+       WHERE active = true
+       ORDER BY min_order DESC`
+    );
+    rates = rows;
+  } catch {
+    return 0;
+  }
 
-  if (error || !rates || rates.length === 0) return 0;
+  if (!rates || rates.length === 0) return 0;
 
   const matched = rates.find((r) => subtotal >= Number(r.min_order || 0));
   if (!matched) return 0;
@@ -162,15 +169,35 @@ export async function calculateShippingFee(subtotal, coupon = null) {
 
 export async function calculateCheckoutPricing(items, couponCode = null) {
   const variantIds = items.map((item) => item.variant_id);
-  const { data: variants, error: variantsError } = await supabaseAdmin
-    .from('product_variants')
-    .select('id, sku, size, color, price, stock_quantity, reserved_quantity, product:products(id, name, hsn_code, gst_percent)')
-    .in('id', variantIds);
-
-  if (variantsError) {
-    const err = new Error(variantsError.message);
-    err.status = 500;
-    throw err;
+  let variants = [];
+  if (variantIds.length > 0) {
+    try {
+      const { rows } = await query(
+        `SELECT pv.id, pv.sku, pv.size, pv.color, pv.price, pv.stock_quantity, pv.reserved_quantity,
+                p.id AS _product_id, p.name AS _product_name, p.hsn_code AS _product_hsn_code, p.gst_percent AS _product_gst_percent
+         FROM product_variants pv
+         LEFT JOIN products p ON p.id = pv.product_id
+         WHERE pv.id = ANY($1::uuid[])`,
+        [variantIds]
+      );
+      variants = rows.map(
+        ({ _product_id, _product_name, _product_hsn_code, _product_gst_percent, ...rest }) => ({
+          ...rest,
+          product: _product_id
+            ? {
+                id: _product_id,
+                name: _product_name,
+                hsn_code: _product_hsn_code,
+                gst_percent: _product_gst_percent,
+              }
+            : null,
+        })
+      );
+    } catch (variantsError) {
+      const err = new Error(variantsError.message);
+      err.status = 500;
+      throw err;
+    }
   }
 
   const variantMap = new Map((variants || []).map((v) => [v.id, v]));
@@ -247,13 +274,14 @@ export async function calculateCheckoutPricing(items, couponCode = null) {
 
 export async function incrementCouponUsageAtomic(coupon) {
   if (!coupon?.code) return;
-  const { error: rpcErr } = await supabaseAdmin.rpc('increment_coupon_usage', { p_code: coupon.code });
-  if (rpcErr) {
+  try {
+    await query('SELECT increment_coupon_usage(p_code => $1::text)', [coupon.code]);
+  } catch {
     // Fallback if phase22 migration hasn't been run yet
-    await supabaseAdmin
-      .from('coupons')
-      .update({ usage_count: Number(coupon.usage_count || 0) + 1 })
-      .eq('code', coupon.code);
+    await query(
+      'UPDATE coupons SET usage_count = $1 WHERE code = $2',
+      [Number(coupon.usage_count || 0) + 1, coupon.code]
+    );
   }
 }
 
@@ -275,17 +303,17 @@ export async function safeReserveStock(items, orderId) {
   // Local fallback matching Person 2's contract: increment reserved_quantity
   for (const item of items) {
     if (!item.variant_id) continue;
-    const { data: v } = await supabaseAdmin
-      .from('product_variants')
-      .select('stock_quantity, reserved_quantity')
-      .eq('id', item.variant_id)
-      .single();
+    const { rows } = await query(
+      'SELECT stock_quantity, reserved_quantity FROM product_variants WHERE id = $1 LIMIT 1',
+      [item.variant_id]
+    );
+    const v = rows[0];
     if (!v) continue;
     const nextReserved = Number(v.reserved_quantity || 0) + Number(item.quantity || 0);
-    await supabaseAdmin
-      .from('product_variants')
-      .update({ reserved_quantity: nextReserved, updated_at: new Date().toISOString() })
-      .eq('id', item.variant_id);
+    await query(
+      'UPDATE product_variants SET reserved_quantity = $1, updated_at = $2 WHERE id = $3',
+      [nextReserved, new Date().toISOString(), item.variant_id]
+    );
   }
 }
 
@@ -297,21 +325,24 @@ export async function safeCommitStock(items, orderId) {
   // Local fallback: reduce both stock_quantity and reserved_quantity
   for (const item of items) {
     if (!item.variant_id) continue;
-    const { data: v } = await supabaseAdmin
-      .from('product_variants')
-      .select('stock_quantity, reserved_quantity')
-      .eq('id', item.variant_id)
-      .single();
+    const { rows } = await query(
+      'SELECT stock_quantity, reserved_quantity FROM product_variants WHERE id = $1 LIMIT 1',
+      [item.variant_id]
+    );
+    const v = rows[0];
     if (!v) continue;
     const qty = Number(item.quantity || 0);
-    await supabaseAdmin
-      .from('product_variants')
-      .update({
-        stock_quantity: Math.max(0, Number(v.stock_quantity || 0) - qty),
-        reserved_quantity: Math.max(0, Number(v.reserved_quantity || 0) - qty),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', item.variant_id);
+    await query(
+      `UPDATE product_variants
+       SET stock_quantity = $1, reserved_quantity = $2, updated_at = $3
+       WHERE id = $4`,
+      [
+        Math.max(0, Number(v.stock_quantity || 0) - qty),
+        Math.max(0, Number(v.reserved_quantity || 0) - qty),
+        new Date().toISOString(),
+        item.variant_id,
+      ]
+    );
   }
 }
 
@@ -323,36 +354,29 @@ export async function safeReleaseStock(items, orderId, reason = 'order_cancelled
   // Local fallback: if reserved_quantity > 0 release reservation, else restore stock_quantity
   for (const item of items) {
     if (!item.variant_id) continue;
-    const { data: v } = await supabaseAdmin
-      .from('product_variants')
-      .select('stock_quantity, reserved_quantity')
-      .eq('id', item.variant_id)
-      .single();
+    const { rows } = await query(
+      'SELECT stock_quantity, reserved_quantity FROM product_variants WHERE id = $1 LIMIT 1',
+      [item.variant_id]
+    );
+    const v = rows[0];
     if (!v) continue;
     const qty = Number(item.quantity || 0);
     if (Number(v.reserved_quantity || 0) >= qty) {
-      await supabaseAdmin
-        .from('product_variants')
-        .update({
-          reserved_quantity: Math.max(0, Number(v.reserved_quantity || 0) - qty),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', item.variant_id);
+      await query(
+        'UPDATE product_variants SET reserved_quantity = $1, updated_at = $2 WHERE id = $3',
+        [Math.max(0, Number(v.reserved_quantity || 0) - qty), new Date().toISOString(), item.variant_id]
+      );
     } else {
-      await supabaseAdmin
-        .from('product_variants')
-        .update({
-          stock_quantity: Number(v.stock_quantity || 0) + qty,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', item.variant_id);
+      await query(
+        'UPDATE product_variants SET stock_quantity = $1, updated_at = $2 WHERE id = $3',
+        [Number(v.stock_quantity || 0) + qty, new Date().toISOString(), item.variant_id]
+      );
     }
-    await supabaseAdmin.from('inventory_adjustments').insert({
-      variant_id: item.variant_id,
-      change_quantity: qty,
-      reason: 'cancel_restore',
-      note: `Order ${orderId}: ${reason}`,
-    }).then(() => {}, () => {});
+    await query(
+      `INSERT INTO inventory_adjustments (variant_id, change_quantity, reason, note)
+       VALUES ($1, $2, $3, $4)`,
+      [item.variant_id, qty, 'cancel_restore', `Order ${orderId}: ${reason}`]
+    ).catch(() => {});
   }
 }
 
@@ -364,33 +388,35 @@ export async function safeRecordReturnDisposition({ variantId, quantity, disposi
   if (!variantId) return;
   const qty = Number(quantity || 0);
   if (disposition === 'restock') {
-    const { data: v } = await supabaseAdmin
-      .from('product_variants')
-      .select('stock_quantity')
-      .eq('id', variantId)
-      .single();
+    const { rows } = await query(
+      'SELECT stock_quantity FROM product_variants WHERE id = $1 LIMIT 1',
+      [variantId]
+    );
+    const v = rows[0];
     if (v) {
-      await supabaseAdmin
-        .from('product_variants')
-        .update({ stock_quantity: Number(v.stock_quantity || 0) + qty, updated_at: new Date().toISOString() })
-        .eq('id', variantId);
+      await query(
+        'UPDATE product_variants SET stock_quantity = $1, updated_at = $2 WHERE id = $3',
+        [Number(v.stock_quantity || 0) + qty, new Date().toISOString(), variantId]
+      );
     }
-    await supabaseAdmin.from('inventory_adjustments').insert({
-      variant_id: variantId,
-      change_quantity: qty,
-      reason: 'return',
-      note: `Return ${returnId} QC passed — restocked`,
-      created_by: actorId || null,
-    }).then(() => {}, () => {});
+    await query(
+      `INSERT INTO inventory_adjustments (variant_id, change_quantity, reason, note, created_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [variantId, qty, 'return', `Return ${returnId} QC passed — restocked`, actorId || null]
+    ).catch(() => {});
   } else {
     // quarantine or damaged — do NOT increment sellable stock_quantity; log audit/adjustment note
-    await supabaseAdmin.from('inventory_adjustments').insert({
-      variant_id: variantId,
-      change_quantity: 0,
-      reason: disposition === 'damaged' ? 'damaged' : 'quarantine',
-      note: `Return ${returnId} disposition: ${disposition} (qty ${qty}, not restocked)`,
-      created_by: actorId || null,
-    }).then(() => {}, () => {});
+    await query(
+      `INSERT INTO inventory_adjustments (variant_id, change_quantity, reason, note, created_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        variantId,
+        0,
+        disposition === 'damaged' ? 'damaged' : 'quarantine',
+        `Return ${returnId} disposition: ${disposition} (qty ${qty}, not restocked)`,
+        actorId || null,
+      ]
+    ).catch(() => {});
   }
 }
 

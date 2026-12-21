@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import * as wa from '../lib/whatsapp.js';
 import { STEPS, START_STEP } from '../lib/whatsappFlow.js';
 
@@ -51,20 +51,27 @@ function extractInput(message) {
 }
 
 async function getOrCreateConversation(phone) {
-  const { data: existing } = await supabaseAdmin.from('wa_conversations').select('*').eq('phone', phone).maybeSingle();
-  if (existing) return { conversation: existing, isNew: false };
+  const { rows: existingRows } = await query(
+    'SELECT * FROM wa_conversations WHERE phone = $1 LIMIT 1',
+    [phone]
+  );
+  if (existingRows[0]) return { conversation: existingRows[0], isNew: false };
 
-  const { data: created, error } = await supabaseAdmin
-    .from('wa_conversations')
-    .insert({ phone, current_step: START_STEP })
-    .select()
-    .single();
-  if (error) throw new Error(error.message);
-  return { conversation: created, isNew: true };
+  const { rows: createdRows } = await query(
+    `INSERT INTO wa_conversations (phone, current_step)
+     VALUES ($1, $2)
+     RETURNING *`,
+    [phone, START_STEP]
+  );
+  return { conversation: createdRows[0], isNew: true };
 }
 
 async function logMessage(conversationId, direction, messageType, payload) {
-  await supabaseAdmin.from('wa_messages').insert({ conversation_id: conversationId, direction, message_type: messageType, payload });
+  await query(
+    `INSERT INTO wa_messages (conversation_id, direction, message_type, payload)
+     VALUES ($1, $2, $3, $4::jsonb)`,
+    [conversationId, direction, messageType, JSON.stringify(payload)]
+  );
 }
 
 // Dispatches a step's rendered message shape ({kind, bodyText, headerText?, buttonLabel?, rows?})
@@ -89,12 +96,20 @@ async function handleInboundMessage(message) {
   let { conversation, isNew } = await getOrCreateConversation(phone);
 
   await logMessage(conversation.id, 'in', message.type, message);
-  await supabaseAdmin.from('wa_conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversation.id);
+  await query(
+    'UPDATE wa_conversations SET last_message_at = $1 WHERE id = $2',
+    [new Date().toISOString(), conversation.id]
+  );
 
   // A brand-new number, or one whose conversation was previously closed, always restarts fresh at
   // the main menu — whatever they typed to say hello isn't itself a menu selection.
   if (isNew || conversation.status === 'closed') {
-    await supabaseAdmin.from('wa_conversations').update({ current_step: START_STEP, context: {}, status: 'active' }).eq('id', conversation.id);
+    await query(
+      `UPDATE wa_conversations
+       SET current_step = $1, context = '{}'::jsonb, status = 'active'
+       WHERE id = $2`,
+      [START_STEP, conversation.id]
+    );
     const rendered = await STEPS[START_STEP].render({});
     await sendRendered(conversation.id, phone, rendered);
     return;
@@ -110,10 +125,12 @@ async function handleInboundMessage(message) {
   if (input && /^(stop|unsubscribe|optout|opt out)$/i.test(input.trim())) {
     const digits = String(phone).replace(/\D/g, '').slice(-10);
     if (digits.length === 10) {
-      await supabaseAdmin
-        .from('customers')
-        .update({ whatsapp_opted_out: true, whatsapp_marketing_consent: false, consent_updated_at: new Date().toISOString() })
-        .ilike('phone', `%${digits}`);
+      await query(
+        `UPDATE customers
+         SET whatsapp_opted_out = true, whatsapp_marketing_consent = false, consent_updated_at = $1
+         WHERE phone ILIKE $2`,
+        [new Date().toISOString(), `%${digits}`]
+      );
     }
     await sendRendered(conversation.id, phone, {
       kind: 'text',
@@ -142,18 +159,23 @@ async function handleInboundMessage(message) {
   const nextStepId = result.nextStep || START_STEP;
   const newContext = { ...context, ...(result.contextPatch || {}) };
 
-  await supabaseAdmin
-    .from('wa_conversations')
-    .update({ current_step: nextStepId, context: newContext, updated_at: new Date().toISOString() })
-    .eq('id', conversation.id);
+  await query(
+    `UPDATE wa_conversations
+     SET current_step = $1, context = $2::jsonb, updated_at = $3
+     WHERE id = $4`,
+    [nextStepId, JSON.stringify(newContext), new Date().toISOString(), conversation.id]
+  );
 
   if (result.reply) await sendRendered(conversation.id, phone, result.reply);
 
   // A ticket-handoff resolver (e.g. Speak to Customer Care) may have just flipped this
   // conversation to handed_off — re-fetch rather than assume, so we don't render a "what next?"
   // menu on top of "a human will join shortly."
-  const { data: freshConversation } = await supabaseAdmin.from('wa_conversations').select('status').eq('id', conversation.id).maybeSingle();
-  if (freshConversation?.status === 'handed_off') return;
+  const { rows: freshRows } = await query(
+    'SELECT status FROM wa_conversations WHERE id = $1 LIMIT 1',
+    [conversation.id]
+  );
+  if (freshRows[0]?.status === 'handed_off') return;
 
   const nextStep = STEPS[nextStepId] || STEPS[START_STEP];
   const rendered = await nextStep.render(newContext);

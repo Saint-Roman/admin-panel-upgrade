@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 
 // Shared Email Service (Person 3 -> All Modules)
 // Supports Brevo (Sendinblue) and Resend HTTP APIs out of the box, logs every attempt
@@ -102,6 +102,9 @@ export function getEmailConfigStatus() {
       configured,
       status: configured ? 'connected' : 'not_configured',
       from: from || null,
+      message: configured
+        ? null
+        : 'Set BREVO_API_KEY and EMAIL_FROM in server/.env to enable Brevo email delivery.',
     };
   }
   if (provider === 'resend') {
@@ -111,14 +114,17 @@ export function getEmailConfigStatus() {
       configured,
       status: configured ? 'connected' : 'not_configured',
       from: from || null,
+      message: configured
+        ? null
+        : 'Set RESEND_API_KEY and EMAIL_FROM in server/.env to enable Resend email delivery.',
     };
   }
-  const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && from);
   return {
     provider,
-    configured: smtpConfigured,
-    status: smtpConfigured ? 'connected' : 'not_configured',
+    configured: false,
+    status: 'unsupported_provider',
     from: from || null,
+    message: `Email provider "${provider}" is not supported without an SMTP client. Set EMAIL_PROVIDER=brevo (with BREVO_API_KEY) or EMAIL_PROVIDER=resend (with RESEND_API_KEY) and EMAIL_FROM in server/.env.`,
   };
 }
 
@@ -127,8 +133,11 @@ export async function testEmailConnection() {
   if (!status.configured) {
     return {
       ok: false,
-      status: 'not_configured',
-      error: 'Email provider is not configured. Set BREVO_API_KEY (or RESEND_API_KEY) and EMAIL_FROM in server/.env.',
+      status: status.status || 'not_configured',
+      provider: status.provider,
+      error:
+        status.message ||
+        'Email provider is not configured. Set BREVO_API_KEY (or RESEND_API_KEY) and EMAIL_FROM in server/.env.',
     };
   }
   if (status.provider === 'brevo') {
@@ -197,19 +206,26 @@ export async function testEmailConnection() {
 }
 
 async function recordEmailLog({ recipient, subject, category, campaignName, templateKey, status, providerMessageId, errorMessage }) {
-  await supabaseAdmin
-    .from('email_logs')
-    .insert({
-      recipient: Array.isArray(recipient) ? recipient.join(', ') : String(recipient || ''),
-      subject: String(subject || ''),
-      category: category || 'transactional',
-      campaign_name: campaignName || null,
-      template_key: templateKey || null,
-      status,
-      provider_message_id: providerMessageId || null,
-      error_message: errorMessage || null,
-    })
-    .catch(() => {});
+  try {
+    await query(
+      `INSERT INTO email_logs (
+         recipient, subject, category, campaign_name, template_key,
+         status, provider_message_id, error_message
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        Array.isArray(recipient) ? recipient.join(', ') : String(recipient || ''),
+        String(subject || ''),
+        category || 'transactional',
+        campaignName || null,
+        templateKey || null,
+        status,
+        providerMessageId || null,
+        errorMessage || null,
+      ]
+    );
+  } catch {
+    // swallow — email logging must never break email delivery
+  }
 }
 
 export async function sendEmail({
@@ -223,7 +239,11 @@ export async function sendEmail({
 }) {
   const status = getEmailConfigStatus();
   if (!status.configured) {
-    const reason = 'Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM in server/.env)';
+    const reason =
+      status.message ||
+      (status.provider === 'brevo'
+        ? 'Email provider is not configured (set BREVO_API_KEY and EMAIL_FROM in server/.env)'
+        : 'Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM in server/.env)');
     await recordEmailLog({ recipient: to, subject, category, campaignName, templateKey, status: 'skipped', errorMessage: reason });
     return { sent: false, skipped: true, reason };
   }

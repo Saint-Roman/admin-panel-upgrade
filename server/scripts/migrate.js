@@ -56,12 +56,14 @@ const allFiles = [
   '../supabase/phase22_m2_inventory_atomic_ledger.sql',
   '../supabase/phase23_m2_procurement_warehouses.sql',
   '../supabase/phase24_m2_recently_viewed_wishlist.sql',
+  '../supabase/phase25_m2_extras.sql',
   // Member 3 migrations
   '../supabase/phase22_m3_security_rls_rbac.sql',
   '../supabase/phase23_m3_notifications_consent_crm.sql',
   '../supabase/phase24_m3_support_sla_cms.sql',
   '../supabase/phase25_m3_employee_management.sql',
   '../supabase/phase26_m3_comms_marketing_cms.sql',
+  '../supabase/phase27_customer_addresses.sql',
 ];
 
 // Every statement in server/supabase/*.sql is idempotent (create type/policy/trigger are all

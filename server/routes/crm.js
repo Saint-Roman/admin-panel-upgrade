@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { hasPermission, requireAuth, requirePermission } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import {
@@ -58,10 +58,11 @@ router.get('/overview', requireAuth, requirePermission('customers.view'), async 
 router.get('/directory', requireAuth, requirePermission('customers.view'), async (req, res) => {
   try {
     const maskPii = !hasPermission(req.user, 'customers.view_pii');
-    const [customers, { data: customSegments }] = await Promise.all([
+    const [customers, segRes] = await Promise.all([
       loadCustomersWithStats({ maskPii }),
-      supabaseAdmin.from('customer_segments').select('*'),
+      query('SELECT * FROM customer_segments'),
     ]);
+    const customSegments = segRes.rows;
 
     const {
       search,
@@ -169,48 +170,84 @@ router.get('/customers/:id', requireAuth, requirePermission('customers.view'), a
     const id = req.params.id;
 
     const [custRes, ordersRes, ticketsRes, cartsRes, segmentsRes] = await Promise.all([
-      supabaseAdmin.from('customers').select('*').eq('id', id).maybeSingle(),
-      supabaseAdmin
-        .from('orders')
-        .select(`
-          id, order_number, status, payment_status, payment_method, subtotal, discount_amount,
-          shipping_fee, total, shipping_address, created_at,
-          order_items(id, variant_id, product_name, variant_label, quantity, unit_price, line_total,
-            product_variants(product_id))
-        `)
-        .eq('customer_id', id)
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('support_tickets')
-        .select('id, ticket_number, subject, status, priority, created_at')
-        .eq('customer_id', id)
-        .order('created_at', { ascending: false }),
-      supabaseAdmin.from('carts').select('updated_at').eq('customer_id', id).maybeSingle(),
-      supabaseAdmin.from('customer_segments').select('*'),
+      query('SELECT * FROM customers WHERE id = $1 LIMIT 1', [id]),
+      query(
+        `SELECT id, order_number, status, payment_status, payment_method, subtotal, discount_amount,
+                shipping_fee, total, shipping_address, created_at
+         FROM orders
+         WHERE customer_id = $1
+         ORDER BY created_at DESC`,
+        [id]
+      ),
+      query(
+        `SELECT id, ticket_number, subject, status, priority, created_at
+         FROM support_tickets
+         WHERE customer_id = $1
+         ORDER BY created_at DESC`,
+        [id]
+      ),
+      query('SELECT updated_at FROM carts WHERE customer_id = $1 LIMIT 1', [id]),
+      query('SELECT * FROM customer_segments'),
     ]);
 
-    if (custRes.error) return res.status(500).json({ error: custRes.error.message });
-    if (!custRes.data) return res.status(404).json({ error: 'Customer not found', code: 'NOT_FOUND' });
+    const customerData = custRes.rows[0] ?? null;
+    if (!customerData) return res.status(404).json({ error: 'Customer not found', code: 'NOT_FOUND' });
 
-    const orders = ordersRes.data ?? [];
-    const orderIds = orders.map((o) => o.id);
-    const { data: returns } =
+    const rawOrders = ordersRes.rows ?? [];
+    const orderIds = rawOrders.map((o) => o.id);
+    const [itemsRes, returnsRes] =
       orderIds.length > 0
-        ? await supabaseAdmin.from('returns').select('*').in('order_id', orderIds).order('created_at', { ascending: false })
-        : { data: [] };
+        ? await Promise.all([
+            query(
+              `SELECT oi.id, oi.order_id, oi.variant_id, oi.product_name, oi.variant_label,
+                      oi.quantity, oi.unit_price, oi.line_total,
+                      pv.product_id AS pv_product_id
+               FROM order_items oi
+               LEFT JOIN product_variants pv ON pv.id = oi.variant_id
+               WHERE oi.order_id = ANY($1)`,
+              [orderIds]
+            ),
+            query(
+              'SELECT * FROM returns WHERE order_id = ANY($1) ORDER BY created_at DESC',
+              [orderIds]
+            ),
+          ])
+        : [{ rows: [] }, { rows: [] }];
 
-    const ticketLatest = (ticketsRes.data ?? [])[0]?.created_at ?? null;
-    const cartLatest = cartsRes.data?.updated_at ?? null;
-    const candidates = [custRes.data.last_active_at, cartLatest, ticketLatest].filter(Boolean);
+    const itemsByOrder = new Map();
+    for (const row of itemsRes.rows ?? []) {
+      if (!itemsByOrder.has(row.order_id)) itemsByOrder.set(row.order_id, []);
+      itemsByOrder.get(row.order_id).push({
+        id: row.id,
+        variant_id: row.variant_id,
+        product_name: row.product_name,
+        variant_label: row.variant_label,
+        quantity: row.quantity,
+        unit_price: row.unit_price,
+        line_total: row.line_total,
+        product_variants: row.pv_product_id !== null ? { product_id: row.pv_product_id } : null,
+      });
+    }
+
+    const orders = rawOrders.map((o) => ({
+      ...o,
+      order_items: itemsByOrder.get(o.id) ?? [],
+    }));
+    const returns = returnsRes.rows ?? [];
+    const tickets = ticketsRes.rows ?? [];
+
+    const ticketLatest = tickets[0]?.created_at ?? null;
+    const cartLatest = cartsRes.rows[0]?.updated_at ?? null;
+    const candidates = [customerData.last_active_at, cartLatest, ticketLatest].filter(Boolean);
     const lastActiveDate =
       candidates.length > 0
         ? candidates.sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0]
         : null;
 
     const metrics = computeCustomerMetrics({
-      customer: custRes.data,
+      customer: customerData,
       orders,
-      returns: returns ?? [],
+      returns,
       lastActiveDate,
     });
 
@@ -235,29 +272,29 @@ router.get('/customers/:id', requireAuth, requirePermission('customers.view'), a
       .sort((a, b) => b.units - a.units)
       .slice(0, 5);
 
-    const matchedCustomSegments = (segmentsRes.data ?? [])
+    const matchedCustomSegments = (segmentsRes.rows ?? [])
       .filter((s) => matchesCustomSegment(metrics, s))
       .map((s) => ({ id: s.id, name: s.name }));
 
     const safeCustomer = maskPii
-      ? { ...custRes.data, email: maskEmail(custRes.data.email), phone: maskPhone(custRes.data.phone) }
-      : custRes.data;
+      ? { ...customerData, email: maskEmail(customerData.email), phone: maskPhone(customerData.phone) }
+      : customerData;
 
     res.json({
       customer: safeCustomer,
       metrics,
       most_purchased_products: mostPurchasedProducts,
       orders,
-      returns: returns ?? [],
-      tickets: ticketsRes.data ?? [],
+      returns,
+      tickets,
       custom_segments: matchedCustomSegments,
       consent: {
-        email_marketing_consent: Boolean(custRes.data.email_marketing_consent),
-        whatsapp_marketing_consent: Boolean(custRes.data.whatsapp_marketing_consent),
-        sms_marketing_consent: Boolean(custRes.data.sms_marketing_consent),
-        whatsapp_opted_out: Boolean(custRes.data.whatsapp_opted_out),
+        email_marketing_consent: Boolean(customerData.email_marketing_consent),
+        whatsapp_marketing_consent: Boolean(customerData.whatsapp_marketing_consent),
+        sms_marketing_consent: Boolean(customerData.sms_marketing_consent),
+        whatsapp_opted_out: Boolean(customerData.whatsapp_opted_out),
         transactional_enabled: true, // Always separate from promotional consent
-        consent_updated_at: custRes.data.consent_updated_at || null,
+        consent_updated_at: customerData.consent_updated_at || null,
       },
       pii_masked: maskPii,
     });
@@ -270,11 +307,11 @@ router.get('/customers/:id', requireAuth, requirePermission('customers.view'), a
 router.get('/segments', requireAuth, requirePermission('customers.view'), async (req, res) => {
   try {
     const maskPii = !hasPermission(req.user, 'customers.view_pii');
-    const [{ data: segments, error }, customers] = await Promise.all([
-      supabaseAdmin.from('customer_segments').select('*').order('created_at', { ascending: false }),
+    const [segRes, customers] = await Promise.all([
+      query('SELECT * FROM customer_segments ORDER BY created_at DESC'),
       loadCustomersWithStats({ maskPii }),
     ]);
-    if (error) return res.status(500).json({ error: error.message, code: 'DB_ERROR' });
+    const segments = segRes.rows;
 
     const autoSegments = AUTO_SEGMENT_META.map((meta) => {
       const members = customers.filter((c) => c.auto_segments.includes(meta.id));
@@ -297,40 +334,42 @@ router.get('/segments', requireAuth, requirePermission('customers.view'), async 
 });
 
 router.post('/segments', requireAuth, requirePermission('customers.edit', 'marketing.manage'), validateBody(segmentSchema), async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('customer_segments')
-    .insert({
-      name: req.body.name,
-      description: req.body.description ?? null,
-      min_orders: req.body.min_orders,
-      min_spend: req.body.min_spend,
-    })
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
-  res.status(201).json({ segment: data });
+  try {
+    const { rows } = await query(
+      `INSERT INTO customer_segments (name, description, min_orders, min_spend)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [req.body.name, req.body.description ?? null, req.body.min_orders, req.body.min_spend]
+    );
+    res.status(201).json({ segment: rows[0] });
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
 });
 
 router.put('/segments/:id', requireAuth, requirePermission('customers.edit', 'marketing.manage'), validateBody(segmentSchema), async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('customer_segments')
-    .update({
-      name: req.body.name,
-      description: req.body.description ?? null,
-      min_orders: req.body.min_orders,
-      min_spend: req.body.min_spend,
-    })
-    .eq('id', req.params.id)
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
-  res.json({ segment: data });
+  try {
+    const { rows } = await query(
+      `UPDATE customer_segments
+       SET name = $1, description = $2, min_orders = $3, min_spend = $4
+       WHERE id = $5
+       RETURNING *`,
+      [req.body.name, req.body.description ?? null, req.body.min_orders, req.body.min_spend, req.params.id]
+    );
+    if (!rows[0]) return res.status(400).json({ error: 'Segment not found', code: 'DB_ERROR' });
+    res.json({ segment: rows[0] });
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
 });
 
 router.delete('/segments/:id', requireAuth, requirePermission('customers.edit', 'marketing.manage'), async (req, res) => {
-  const { error } = await supabaseAdmin.from('customer_segments').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
-  res.status(204).send();
+  try {
+    await query('DELETE FROM customer_segments WHERE id = $1', [req.params.id]);
+    res.status(204).send();
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
 });
 
 export default router;

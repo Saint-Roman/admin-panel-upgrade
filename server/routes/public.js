@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { validateCoupon } from '../lib/coupons.js';
 import { createTicket } from '../lib/supportTickets.js';
 import { requireCustomer } from './customer.js';
@@ -61,77 +61,78 @@ function ratingSummary(reviews) {
 router.get('/products', async (req, res) => {
   const { category, tag, color, size, price_min, price_max, sort, limit, offset, q } = req.query;
 
-  const needsVariantJoin = Boolean(color || size);
-  // PostgREST embeds `product_variants` as a nested array per product (not a flattened join),
-  // so adding `!inner` here to enable filtering does not duplicate top-level product rows —
-  // it just restricts both which products match and which variants show up in the array.
-  const variantEmbed = `product_variants${needsVariantJoin ? '!inner' : ''}(id, size, color, price, stock_quantity, reserved_quantity, damaged_quantity, quarantined_quantity)`;
+  const conditions = [`p.status = 'active'`];
+  const params = [];
 
-  let query = supabaseAdmin
-    .from('products')
-    .select(
-      `id, name, slug, description, image_url, base_price, compare_at_price, tags, category:categories(id, name, slug), product_reviews(rating, is_published), ${variantEmbed}`,
-      { count: 'exact' }
-    )
-    .eq('status', 'active');
-
-  // Optional ?category=<slug> — resolve the slug to an id first, since Supabase can't filter
-  // on a joined table's column directly without an !inner join.
+  // Optional ?category=<slug> — resolve the slug to an id first.
   if (category) {
-    const { data: categoryRow, error: categoryError } = await supabaseAdmin
-      .from('categories')
-      .select('id')
-      .eq('slug', category)
-      .maybeSingle();
-
-    if (categoryError) return res.status(500).json({ error: categoryError.message });
+    let categoryRow;
+    try {
+      const { rows } = await query('SELECT id FROM categories WHERE slug = $1 LIMIT 1', [category]);
+      categoryRow = rows[0] || null;
+    } catch (categoryError) {
+      return res.status(500).json({ error: categoryError.message });
+    }
     if (!categoryRow) return res.json({ products: [], total: 0 }); // unknown slug — no matches, not an error
 
-    query = query.eq('category_id', categoryRow.id);
+    params.push(categoryRow.id);
+    conditions.push(`p.category_id = $${params.length}`);
   }
 
   // ?tag=summer or ?tag=summer,new-arrival — matches products whose tags array
   // overlaps any of the given tags.
   if (tag) {
     const tags = String(tag).split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
-    if (tags.length) query = query.overlaps('tags', tags);
+    if (tags.length) {
+      params.push(tags);
+      conditions.push(`p.tags && $${params.length}::text[]`);
+    }
   }
 
-  // ilike (not .in, which is case-sensitive) so a facet value like "Black" also matches
-  // variant rows stored as "black" — the /facets endpoint merges those into one checkbox
-  // with a combined count, and filtering has to agree with what that checkbox promises.
+  // Build variant filter clauses (applied to both EXISTS and the embedded product_variants array).
+  const variantFilterClauses = [];
+
   if (color) {
-    const colors = String(color).split(',').map((c) => c.trim()).filter(Boolean);
+    const colors = String(color).split(',').map((c) => c.trim().replace(/,/g, '')).filter(Boolean);
     if (colors.length) {
-      query = query.or(colors.map((c) => `color.ilike.${c.replace(/,/g, '')}`).join(','), { foreignTable: 'product_variants' });
+      params.push(colors);
+      variantFilterClauses.push(`pv.color ILIKE ANY($${params.length}::text[])`);
     }
   }
 
   if (size) {
-    // Substring match (ilike *value*, not an exact match like color's): a handful of variant
+    // Substring match (ILIKE %value%, not an exact match like color's): a handful of variant
     // rows store size as a space-joined pair ("90 95") — /facets splits those into separate
     // "90"/"95" checkboxes, so selecting either one still has to match that same row here.
-    const sizes = String(size).split(',').map((s) => s.trim()).filter(Boolean);
+    const sizes = String(size).split(',').map((s) => s.trim().replace(/[,*]/g, '')).filter(Boolean);
     if (sizes.length) {
-      query = query.or(sizes.map((s) => `size.ilike.*${s.replace(/[,*]/g, '')}*`).join(','), { foreignTable: 'product_variants' });
+      params.push(sizes.map((s) => `%${s}%`));
+      variantFilterClauses.push(`pv.size ILIKE ANY($${params.length}::text[])`);
     }
   }
 
-  if (price_min) query = query.gte('base_price', Number(price_min));
-  if (price_max) query = query.lte('base_price', Number(price_max));
+  if (variantFilterClauses.length) {
+    conditions.push(
+      `EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND ${variantFilterClauses.join(' AND ')})`
+    );
+  }
 
-  // ?q=<free text> — what the header search box sends. Matched case-insensitively as a
-  // substring against the fields a shopper would actually type: product name, brand, SKU and
-  // description. Commas, parentheses, dots and asterisks are stripped rather than escaped
-  // because PostgREST parses .or() as a comma-separated list wrapped in parens — an unescaped
-  // one of those silently turns the whole filter into a syntax error (HTTP 400), which would
-  // read to the shopper as "no results" rather than "bad query". Stripping them loses nothing
-  // for a search box; nobody searches for "(" on purpose.
+  if (price_min) {
+    params.push(Number(price_min));
+    conditions.push(`p.base_price >= $${params.length}`);
+  }
+  if (price_max) {
+    params.push(Number(price_max));
+    conditions.push(`p.base_price <= $${params.length}`);
+  }
+
   if (q) {
     const term = String(q).trim().replace(/[,().*%]/g, ' ').replace(/\s+/g, ' ').trim();
     if (term) {
-      query = query.or(
-        ['name', 'brand', 'sku', 'description'].map((col) => `${col}.ilike.*${term}*`).join(',')
+      params.push(`%${term}%`);
+      const idx = params.length;
+      conditions.push(
+        `(p.name ILIKE $${idx} OR p.brand ILIKE $${idx} OR p.sku ILIKE $${idx} OR p.description ILIKE $${idx})`
       );
     }
   }
@@ -140,16 +141,67 @@ router.get('/products', async (req, res) => {
   const pageOffset = Math.max(Number(offset) || 0, 0);
   const aggregateSort = AGGREGATE_SORTS[sort];
 
+  const whereSql = `WHERE ${conditions.join(' AND ')}`;
+  const variantSubqueryAnd = variantFilterClauses.length ? `AND ${variantFilterClauses.join(' AND ')}` : '';
+
+  let orderBySql;
+  let sqlLimit;
+  let sqlOffset;
   if (aggregateSort) {
-    query = query.order('created_at', { ascending: false }).range(0, AGGREGATE_SORT_CEILING - 1);
+    orderBySql = 'p.created_at DESC';
+    sqlLimit = AGGREGATE_SORT_CEILING;
+    sqlOffset = 0;
   } else {
     const sortOpt = SORT_OPTIONS[sort] || SORT_OPTIONS.newest;
-    query = query.order(sortOpt.column, { ascending: sortOpt.ascending });
-    query = query.range(pageOffset, pageOffset + pageLimit - 1);
+    orderBySql = `p.${sortOpt.column} ${sortOpt.ascending ? 'ASC' : 'DESC'}`;
+    sqlLimit = pageLimit;
+    sqlOffset = pageOffset;
   }
 
-  const { data, error, count } = await query;
-  if (error) return res.status(500).json({ error: error.message });
+  const dataParams = [...params, sqlLimit, sqlOffset];
+  const limitParamIdx = params.length + 1;
+  const offsetParamIdx = params.length + 2;
+
+  let data;
+  let count;
+  try {
+    const [dataRes, countRes] = await Promise.all([
+      query(
+        `SELECT p.id, p.name, p.slug, p.description, p.image_url, p.base_price, p.compare_at_price, p.tags,
+                CASE WHEN c.id IS NOT NULL THEN json_build_object('id', c.id, 'name', c.name, 'slug', c.slug) ELSE NULL END AS category,
+                COALESCE((
+                  SELECT json_agg(json_build_object('rating', pr.rating, 'is_published', pr.is_published))
+                  FROM product_reviews pr
+                  WHERE pr.product_id = p.id
+                ), '[]'::json) AS product_reviews,
+                COALESCE((
+                  SELECT json_agg(json_build_object(
+                    'id', pv.id,
+                    'size', pv.size,
+                    'color', pv.color,
+                    'price', pv.price,
+                    'stock_quantity', pv.stock_quantity,
+                    'reserved_quantity', pv.reserved_quantity,
+                    'damaged_quantity', pv.damaged_quantity,
+                    'quarantined_quantity', pv.quarantined_quantity
+                  ))
+                  FROM product_variants pv
+                  WHERE pv.product_id = p.id ${variantSubqueryAnd}
+                ), '[]'::json) AS product_variants
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         ${whereSql}
+         ORDER BY ${orderBySql}
+         LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}`,
+        dataParams
+      ),
+      query(`SELECT COUNT(*)::int AS total FROM products p ${whereSql}`, params),
+    ]);
+    data = dataRes.rows;
+    count = countRes.rows[0]?.total;
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 
   let products = data.map((p) => ({
     ...p,
@@ -198,17 +250,20 @@ router.get('/facets', async (req, res) => {
   const { category, tag } = req.query;
 
   let categoryId = null;
+  let unknownCategory = false;
   if (category) {
-    const { data: categoryRow, error: categoryError } = await supabaseAdmin
-      .from('categories')
-      .select('id')
-      .eq('slug', category)
-      .maybeSingle();
-
-    if (categoryError) return res.status(500).json({ error: categoryError.message });
-    // An unknown slug matches no products, but the sidebar still has to list
-    // everything — it is the only way back from a bad link.
-    categoryId = categoryRow ? categoryRow.id : -1;
+    try {
+      const { rows } = await query('SELECT id FROM categories WHERE slug = $1 LIMIT 1', [category]);
+      if (rows[0]) {
+        categoryId = rows[0].id;
+      } else {
+        // An unknown slug matches no products, but the sidebar still has to list
+        // everything — it is the only way back from a bad link.
+        unknownCategory = true;
+      }
+    } catch (categoryError) {
+      return res.status(500).json({ error: categoryError.message });
+    }
   }
 
   const tags = String(tag || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
@@ -218,22 +273,38 @@ router.get('/facets', async (req, res) => {
   // one round trip even when all four are started at once.
   const fetched = new Map();
   function productsWith(withCategory, withTag) {
+    if (withCategory && unknownCategory) return Promise.resolve([]);
+
     const useCategory = withCategory && categoryId !== null;
     const useTag = withTag && tags.length > 0;
     const key = `${useCategory}|${useTag}`;
     if (fetched.has(key)) return fetched.get(key);
 
-    let q = supabaseAdmin
-      .from('products')
-      .select('base_price, tags, category_id, category:categories(name, slug), product_variants(color, size)')
-      .eq('status', 'active');
-    if (useCategory) q = q.eq('category_id', categoryId);
-    if (useTag) q = q.overlaps('tags', tags);
+    const conditions = [`p.status = 'active'`];
+    const params = [];
+    if (useCategory) {
+      params.push(categoryId);
+      conditions.push(`p.category_id = $${params.length}`);
+    }
+    if (useTag) {
+      params.push(tags);
+      conditions.push(`p.tags && $${params.length}::text[]`);
+    }
 
-    const promise = Promise.resolve(q).then(({ data, error }) => {
-      if (error) throw error;
-      return data;
-    });
+    const promise = query(
+      `SELECT p.base_price, p.tags, p.category_id,
+              CASE WHEN c.id IS NOT NULL THEN json_build_object('name', c.name, 'slug', c.slug) ELSE NULL END AS category,
+              COALESCE((
+                SELECT json_agg(json_build_object('color', pv.color, 'size', pv.size))
+                FROM product_variants pv
+                WHERE pv.product_id = p.id
+              ), '[]'::json) AS product_variants
+       FROM products p
+       LEFT JOIN categories c ON c.id = p.category_id
+       WHERE ${conditions.join(' AND ')}`,
+      params
+    ).then((result) => result.rows);
+
     fetched.set(key, promise);
     return promise;
   }
@@ -353,16 +424,66 @@ router.get('/facets', async (req, res) => {
 });
 
 router.get('/products/:slug', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('products')
-    .select(
-      'id, name, slug, description, short_description, image_url, base_price, compare_at_price, brand, sku, gst_percent, specifications, fabric_composition, care_instructions, fit_notes, country_of_origin, seo_title, seo_description, category:categories(id, name, slug), product_variants(id, size, color, cup_size, price, compare_at_price, stock_quantity, reserved_quantity, damaged_quantity, quarantined_quantity), product_images(url, alt_text, position, color, sort_order), product_reviews(id, author_name, rating, title, body, is_published, created_at)'
-    )
-    .eq('slug', req.params.slug)
-    .eq('status', 'active')
-    .single();
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT p.id, p.name, p.slug, p.description, p.short_description, p.image_url,
+              p.base_price, p.compare_at_price, p.brand, p.sku, p.gst_percent,
+              p.specifications, p.fabric_composition, p.care_instructions, p.fit_notes,
+              p.country_of_origin, p.seo_title, p.seo_description,
+              CASE WHEN c.id IS NOT NULL THEN json_build_object('id', c.id, 'name', c.name, 'slug', c.slug) ELSE NULL END AS category,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                  'id', pv.id,
+                  'size', pv.size,
+                  'color', pv.color,
+                  'cup_size', pv.cup_size,
+                  'price', pv.price,
+                  'compare_at_price', pv.compare_at_price,
+                  'stock_quantity', pv.stock_quantity,
+                  'reserved_quantity', pv.reserved_quantity,
+                  'damaged_quantity', pv.damaged_quantity,
+                  'quarantined_quantity', pv.quarantined_quantity
+                ))
+                FROM product_variants pv
+                WHERE pv.product_id = p.id
+              ), '[]'::json) AS product_variants,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                  'url', pi.url,
+                  'alt_text', pi.alt_text,
+                  'position', pi.position,
+                  'color', pi.color,
+                  'sort_order', pi.sort_order
+                ))
+                FROM product_images pi
+                WHERE pi.product_id = p.id
+              ), '[]'::json) AS product_images,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                  'id', pr.id,
+                  'author_name', pr.author_name,
+                  'rating', pr.rating,
+                  'title', pr.title,
+                  'body', pr.body,
+                  'is_published', pr.is_published,
+                  'created_at', pr.created_at
+                ))
+                FROM product_reviews pr
+                WHERE pr.product_id = p.id
+              ), '[]'::json) AS product_reviews
+       FROM products p
+       LEFT JOIN categories c ON c.id = p.category_id
+       WHERE p.slug = $1 AND p.status = 'active'
+       LIMIT 1`,
+      [req.params.slug]
+    );
+    data = rows[0] || null;
+  } catch {
+    return res.status(404).json({ error: 'Product not found' });
+  }
 
-  if (error) return res.status(404).json({ error: 'Product not found' });
+  if (!data) return res.status(404).json({ error: 'Product not found' });
 
   const safeVariants = (data.product_variants || []).map((v) => ({
     id: v.id,
@@ -388,14 +509,17 @@ router.get('/products/:slug', async (req, res) => {
 });
 
 router.get('/categories', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('categories')
-    .select('id, name, slug, description, image_url, parent_id, sort_order, seo_title, seo_description')
-    .eq('is_active', true)
-    .order('sort_order', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ categories: data });
+  try {
+    const { rows } = await query(
+      `SELECT id, name, slug, description, image_url, parent_id, sort_order, seo_title, seo_description
+       FROM categories
+       WHERE is_active = true
+       ORDER BY sort_order ASC`
+    );
+    res.json({ categories: rows });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 
 // Member 2 storefront engagement endpoints (Recently Viewed & Guest Wishlist)
@@ -412,50 +536,60 @@ router.get('/blog-posts', async (req, res) => {
   const pageLimit = Math.min(Number(limit) || 12, 48);
   const pageOffset = Math.max(Number(offset) || 0, 0);
 
-  const { data, error, count } = await supabaseAdmin
-    .from('blog_posts')
-    .select('id, title, slug, excerpt, featured_image_url, published_at, created_at', { count: 'exact' })
-    .eq('status', 'published')
-    .order('published_at', { ascending: false })
-    .range(pageOffset, pageOffset + pageLimit - 1);
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ posts: data, total: count ?? data.length });
+  try {
+    const [dataRes, countRes] = await Promise.all([
+      query(
+        `SELECT id, title, slug, excerpt, featured_image_url, published_at, created_at
+         FROM blog_posts
+         WHERE status = 'published'
+         ORDER BY published_at DESC
+         LIMIT $1 OFFSET $2`,
+        [pageLimit, pageOffset]
+      ),
+      query(`SELECT COUNT(*)::int AS total FROM blog_posts WHERE status = 'published'`),
+    ]);
+    const data = dataRes.rows;
+    const count = countRes.rows[0]?.total;
+    res.json({ posts: data, total: count ?? data.length });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 
 router.get('/blog-posts/:slug', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('blog_posts')
-    .select('*')
-    .eq('slug', req.params.slug)
-    .eq('status', 'published')
-    .single();
-
-  if (error) return res.status(404).json({ error: 'Post not found' });
-  res.json({ post: data });
+  try {
+    const { rows } = await query(
+      `SELECT * FROM blog_posts WHERE slug = $1 AND status = 'published' LIMIT 1`,
+      [req.params.slug]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Post not found' });
+    res.json({ post: rows[0] });
+  } catch {
+    return res.status(404).json({ error: 'Post not found' });
+  }
 });
 
 router.get('/faqs', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('faqs')
-    .select('id, question, answer')
-    .eq('is_active', true)
-    .order('sort_order', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ faqs: data });
+  try {
+    const { rows } = await query(
+      `SELECT id, question, answer FROM faqs WHERE is_active = true ORDER BY sort_order ASC`
+    );
+    res.json({ faqs: rows });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 
 // Public tags list — kept for backward compatibility, now derived from real product tags
-// instead of a `tags` table that was never created (the old version of this route queried
-// `.from('tags')`, which doesn't exist and would 500 the moment anything called it).
+// instead of a `tags` table that was never created.
 router.get('/tags', async (req, res) => {
-  const { data: products, error } = await supabaseAdmin
-    .from('products')
-    .select('tags')
-    .eq('status', 'active');
-
-  if (error) return res.status(500).json({ error: error.message });
+  let products;
+  try {
+    const { rows } = await query(`SELECT tags FROM products WHERE status = 'active'`);
+    products = rows;
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 
   const counts = new Map();
   for (const p of products) {
@@ -470,58 +604,85 @@ router.get('/tags', async (req, res) => {
 });
 
 router.get('/site-content', async (req, res) => {
-  const [{ data: settings }, { data: banners }] = await Promise.all([
-    supabaseAdmin.from('settings').select('site_title, announcement_text, footer_copyright_text, maintenance_mode, testimonial_bg_image_url, support_email, support_phone, business_address, business_hours, instagram_url, facebook_url, pinterest_url, twitter_url, delivery_estimate_min_days, delivery_estimate_max_days').single(),
-    supabaseAdmin.from('banners').select('id, title, subtitle, link_url, image_url, badge_text, placement').eq('is_active', true).order('sort_order', { ascending: true }),
+  const [settingsRes, bannersRes] = await Promise.all([
+    query(
+      `SELECT site_title, announcement_text, footer_copyright_text, maintenance_mode,
+              testimonial_bg_image_url, support_email, support_phone, business_address,
+              business_hours, instagram_url, facebook_url, pinterest_url, twitter_url,
+              delivery_estimate_min_days, delivery_estimate_max_days
+       FROM settings
+       LIMIT 1`
+    ),
+    query(
+      `SELECT id, title, subtitle, link_url, image_url, badge_text, placement
+       FROM banners
+       WHERE is_active = true
+       ORDER BY sort_order ASC`
+    ),
   ]);
 
-  res.json({ settings: settings || {}, banners: banners || [] });
+  res.json({ settings: settingsRes.rows[0] || {}, banners: bannersRes.rows || [] });
 });
 
 // GET /api/public/settings — the subset of the settings singleton safe to hand to the storefront.
 // Only field actually consumed today is testimonial_bg_image_url (homepage-dynamic-sections.js /
 // testimonials-page-dynamic.js), but this mirrors /site-content's column list so both stay in sync.
 router.get('/settings', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('settings')
-    .select('site_title, announcement_text, footer_copyright_text, maintenance_mode, testimonial_bg_image_url, support_email, support_phone, business_address, business_hours, instagram_url, facebook_url, pinterest_url, twitter_url, delivery_estimate_min_days, delivery_estimate_max_days')
-    .single();
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ settings: data || {} });
+  try {
+    const { rows } = await query(
+      `SELECT site_title, announcement_text, footer_copyright_text, maintenance_mode,
+              testimonial_bg_image_url, support_email, support_phone, business_address,
+              business_hours, instagram_url, facebook_url, pinterest_url, twitter_url,
+              delivery_estimate_min_days, delivery_estimate_max_days
+       FROM settings
+       LIMIT 1`
+    );
+    res.json({ settings: rows[0] || {} });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 
 // GET /api/public/testimonials — active testimonials only, in admin-controlled sort_order.
 // Backs both the homepage "Voices of our happy customers" slider and the standalone
 // testimonials.html grid.
 router.get('/testimonials', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('testimonials')
-    .select('id, quote, author_name, author_role, author_image_url, rating')
-    .eq('is_active', true)
-    .order('sort_order', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ testimonials: data || [] });
+  try {
+    const { rows } = await query(
+      `SELECT id, quote, author_name, author_role, author_image_url, rating
+       FROM testimonials
+       WHERE is_active = true
+       ORDER BY sort_order ASC`
+    );
+    res.json({ testimonials: rows || [] });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 
 // New endpoint: homepage offer banners only
 router.get('/banners', async (req, res) => {
   const placement = req.query.placement || null;
 
-  let query = supabaseAdmin
-    .from('banners')
-    .select('id, title, subtitle, link_url, image_url, badge_text, placement')
-    .eq('is_active', true)
-    .order('sort_order', { ascending: true });
-
-  if (placement) {
-    query = query.eq('placement', placement);
+  try {
+    const { rows } = placement
+      ? await query(
+          `SELECT id, title, subtitle, link_url, image_url, badge_text, placement
+           FROM banners
+           WHERE is_active = true AND placement = $1
+           ORDER BY sort_order ASC`,
+          [placement]
+        )
+      : await query(
+          `SELECT id, title, subtitle, link_url, image_url, badge_text, placement
+           FROM banners
+           WHERE is_active = true
+           ORDER BY sort_order ASC`
+        );
+    res.json({ banners: rows || [] });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
   }
-
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ banners: data || [] });
 });
 
 // Customer-submitted reviews publish immediately (is_published: true, ignoring anything the
@@ -537,33 +698,38 @@ router.post('/products/:slug/reviews', async (req, res) => {
     return res.status(400).json({ error: 'author_name and a rating between 1 and 5 are required' });
   }
 
-  const { data: product, error: productError } = await supabaseAdmin
-    .from('products')
-    .select('id')
-    .eq('slug', req.params.slug)
-    .eq('status', 'active')
-    .maybeSingle();
+  let product;
+  try {
+    const { rows } = await query(
+      `SELECT id FROM products WHERE slug = $1 AND status = 'active' LIMIT 1`,
+      [req.params.slug]
+    );
+    product = rows[0] || null;
+  } catch (productError) {
+    return res.status(500).json({ error: productError.message });
+  }
 
-  if (productError) return res.status(500).json({ error: productError.message });
   if (!product) return res.status(404).json({ error: 'Product not found' });
 
   let customerId = null;
   if (email) {
-    const { data: existingCustomer } = await supabaseAdmin.from('customers').select('id').eq('email', email).maybeSingle();
-    customerId = existingCustomer ? existingCustomer.id : null;
+    const { rows: custRows } = await query(
+      'SELECT id FROM customers WHERE email = $1 LIMIT 1',
+      [email]
+    );
+    customerId = custRows[0] ? custRows[0].id : null;
   }
 
-  const { error: insertError } = await supabaseAdmin.from('product_reviews').insert({
-    product_id: product.id,
-    customer_id: customerId,
-    author_name,
-    rating: ratingNum,
-    title: title || null,
-    body: body || null,
-    is_published: true,
-  });
+  try {
+    await query(
+      `INSERT INTO product_reviews (product_id, customer_id, author_name, rating, title, body, is_published)
+       VALUES ($1, $2, $3, $4, $5, $6, true)`,
+      [product.id, customerId, author_name, ratingNum, title || null, body || null]
+    );
+  } catch (insertError) {
+    return res.status(400).json({ error: insertError.message });
+  }
 
-  if (insertError) return res.status(400).json({ error: insertError.message });
   res.status(201).json({ message: 'Review published' });
 });
 
@@ -576,8 +742,11 @@ router.post('/support-tickets', async (req, res) => {
 
   let customerId = null;
   if (email) {
-    const { data: existingCustomer } = await supabaseAdmin.from('customers').select('id').eq('email', email).maybeSingle();
-    customerId = existingCustomer ? existingCustomer.id : null;
+    const { rows: custRows } = await query(
+      'SELECT id FROM customers WHERE email = $1 LIMIT 1',
+      [email]
+    );
+    customerId = custRows[0] ? custRows[0].id : null;
   }
 
   try {
@@ -622,14 +791,18 @@ router.post('/newsletter', async (req, res) => {
 
   // Upsert on the case-insensitive unique index: a resubscribe flips is_subscribed back on
   // and clears unsubscribed_at rather than inserting a second row for the same person.
-  const { error } = await supabaseAdmin
-    .from('newsletter_subscribers')
-    .upsert(
-      { email, source, is_subscribed: true, unsubscribed_at: null, updated_at: now },
-      { onConflict: 'email' }
+  try {
+    await query(
+      `INSERT INTO newsletter_subscribers (email, source, is_subscribed, unsubscribed_at, updated_at)
+       VALUES ($1, $2, true, NULL, $3)
+       ON CONFLICT (email) DO UPDATE
+         SET source = EXCLUDED.source,
+             is_subscribed = true,
+             unsubscribed_at = NULL,
+             updated_at = EXCLUDED.updated_at`,
+      [email, source, now]
     );
-
-  if (error) {
+  } catch (error) {
     console.error('newsletter signup failed:', error.message);
     return res.status(500).json({ error: 'We could not save your email just now. Please try again.' });
   }
@@ -693,54 +866,84 @@ router.post('/orders', requireCustomer, async (req, res) => {
   const confirmationToken = generateConfirmationToken(orderNumber);
 
   // --- Create the order ---
-  const { data: order, error: orderError } = await supabaseAdmin
-    .from('orders')
-    .insert({
-      order_number: orderNumber,
-      customer_id: customerId,
-      customer_name,
-      customer_email: customer_email || null,
-      customer_phone,
-      shipping_address: shipping_address || null,
-      notes: notes || null,
-      subtotal: pricing.subtotal,
-      shipping_fee: pricing.shippingFee,
-      tax_amount: pricing.taxAmount,
-      discount_amount: pricing.discountAmount,
-      coupon_code: pricing.appliedCoupon?.code || null,
-      total: pricing.total,
-      status: 'pending',
-      payment_method: 'cod',
-      payment_status: 'unpaid',
-      confirmation_token: confirmationToken,
-    })
-    .select('id, order_number, subtotal, shipping_fee, tax_amount, discount_amount, total')
-    .single();
-
-  if (orderError) return res.status(500).json({ error: orderError.message });
+  let order;
+  try {
+    const { rows } = await query(
+      `INSERT INTO orders (
+         order_number, customer_id, customer_name, customer_email, customer_phone,
+         shipping_address, notes, subtotal, shipping_fee, tax_amount, discount_amount,
+         coupon_code, total, status, payment_method, payment_status, confirmation_token
+       )
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, 'pending', 'cod', 'unpaid', $14)
+       RETURNING id, order_number, subtotal, shipping_fee, tax_amount, discount_amount, total`,
+      [
+        orderNumber,
+        customerId,
+        customer_name,
+        customer_email || null,
+        customer_phone,
+        shipping_address != null ? JSON.stringify(shipping_address) : null,
+        notes || null,
+        pricing.subtotal,
+        pricing.shippingFee,
+        pricing.taxAmount,
+        pricing.discountAmount,
+        pricing.appliedCoupon?.code || null,
+        pricing.total,
+        confirmationToken,
+      ]
+    );
+    order = rows[0];
+  } catch (orderError) {
+    return res.status(500).json({ error: orderError.message });
+  }
 
   // --- Insert order items (with GST & HSN snapshot) ---
-  const orderItems = pricing.lineItems.map((li) => ({
-    order_id: order.id,
-    variant_id: li.variant_id,
-    sku: li.sku,
-    hsn_code: li.hsn_code,
-    gst_percent: li.gst_percent,
-    gst_amount: li.gst_amount,
-    product_name: li.product_name,
-    variant_label: li.variant_label,
-    quantity: li.quantity,
-    unit_price: li.unit_price,
-    line_total: li.line_total,
-  }));
+  const itemTuples = [];
+  const itemParams = [];
+  pricing.lineItems.forEach((li, idx) => {
+    const base = idx * 11;
+    itemTuples.push(
+      `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11})`
+    );
+    itemParams.push(
+      order.id,
+      li.variant_id,
+      li.sku,
+      li.hsn_code,
+      li.gst_percent,
+      li.gst_amount,
+      li.product_name,
+      li.variant_label,
+      li.quantity,
+      li.unit_price,
+      li.line_total
+    );
+  });
 
-  const { error: itemsError } = await supabaseAdmin.from('order_items').insert(orderItems);
-  if (itemsError) return res.status(500).json({ error: itemsError.message });
+  try {
+    await query(
+      `INSERT INTO order_items (
+         order_id, variant_id, sku, hsn_code, gst_percent, gst_amount,
+         product_name, variant_label, quantity, unit_price, line_total
+       )
+       VALUES ${itemTuples.join(', ')}`,
+      itemParams
+    );
+  } catch (itemsError) {
+    return res.status(500).json({ error: itemsError.message });
+  }
 
   // --- Decrement stock ---
   for (const li of pricing.lineItems) {
-    const { error: stockError } = await supabaseAdmin.rpc('decrement_stock', { p_variant_id: li.variant_id, p_qty: li.quantity });
-    if (stockError) console.error(`decrement_stock failed for variant ${li.variant_id}:`, stockError.message);
+    try {
+      await query(
+        'SELECT decrement_stock(p_variant_id => $1::uuid, p_qty => $2::int)',
+        [li.variant_id, Number(li.quantity)]
+      );
+    } catch (stockError) {
+      console.error(`decrement_stock failed for variant ${li.variant_id}:`, stockError.message);
+    }
   }
 
   // --- Increment coupon usage atomically ---
@@ -749,8 +952,11 @@ router.post('/orders', requireCustomer, async (req, res) => {
   }
 
   // --- Clear the server-side cart mirror ---
-  const { error: cartClearError } = await supabaseAdmin.from('carts').delete().eq('customer_id', customerId);
-  if (cartClearError) console.error(`cart clear failed for customer ${customerId}:`, cartClearError.message);
+  try {
+    await query('DELETE FROM carts WHERE customer_id = $1', [customerId]);
+  } catch (cartClearError) {
+    console.error(`cart clear failed for customer ${customerId}:`, cartClearError.message);
+  }
 
   res.status(201).json({
     order: {
@@ -772,15 +978,33 @@ router.post('/orders', requireCustomer, async (req, res) => {
 //   2. A valid customer Bearer session belonging to the order's customer_id.
 // Unauthenticated requests without a valid token receive only masked/non-PII confirmation fields.
 router.get('/orders/:orderNumber', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select(
-      'order_number, customer_id, status, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, tax_amount, discount_amount, coupon_code, total, payment_method, payment_status, confirmation_token, notes, created_at, order_items(product_name, variant_label, quantity, unit_price, line_total)'
-    )
-    .eq('order_number', req.params.orderNumber)
-    .maybeSingle();
+  let data;
+  try {
+    const { rows } = await query(
+      `SELECT o.order_number, o.customer_id, o.status, o.customer_name, o.customer_email, o.customer_phone,
+              o.shipping_address, o.subtotal, o.shipping_fee, o.tax_amount, o.discount_amount, o.coupon_code,
+              o.total, o.payment_method, o.payment_status, o.confirmation_token, o.notes, o.created_at,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                  'product_name', oi.product_name,
+                  'variant_label', oi.variant_label,
+                  'quantity', oi.quantity,
+                  'unit_price', oi.unit_price,
+                  'line_total', oi.line_total
+                ))
+                FROM order_items oi
+                WHERE oi.order_id = o.id
+              ), '[]'::json) AS order_items
+       FROM orders o
+       WHERE o.order_number = $1
+       LIMIT 1`,
+      [req.params.orderNumber]
+    );
+    data = rows[0] || null;
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 
-  if (error) return res.status(500).json({ error: error.message });
   if (!data) return res.status(404).json({ error: 'Order not found' });
 
   const { verifyConfirmationToken } = await import('../lib/razorpay.js');
@@ -796,11 +1020,11 @@ router.get('/orders/:orderNumber', async (req, res) => {
       const { supabaseAnon } = await import('../config/supabase.js');
       const { data: userRes } = await supabaseAnon.auth.getUser(bearer);
       if (userRes?.user) {
-        const { data: cust } = await supabaseAdmin
-          .from('customers')
-          .select('id')
-          .eq('auth_user_id', userRes.user.id)
-          .maybeSingle();
+        const { rows: custRows } = await query(
+          'SELECT id FROM customers WHERE auth_user_id = $1 LIMIT 1',
+          [userRes.user.id]
+        );
+        const cust = custRows[0] || null;
         if (cust && cust.id === data.customer_id) {
           authorizedForPii = true;
         }
@@ -832,37 +1056,34 @@ router.post('/back-in-stock', async (req, res) => {
     return res.status(400).json({ error: 'Valid variant_id and email are required' });
   }
 
-  const { data: variant, error: vErr } = await supabaseAdmin
-    .from('product_variants')
-    .select('id, product_id, size, cup_size, color')
-    .eq('id', variantId)
-    .maybeSingle();
+  let variant;
+  try {
+    const { rows } = await query(
+      'SELECT id, product_id, size, cup_size, color FROM product_variants WHERE id = $1 LIMIT 1',
+      [variantId]
+    );
+    variant = rows[0] || null;
+  } catch (vErr) {
+    return res.status(500).json({ error: vErr.message });
+  }
 
-  if (vErr) return res.status(500).json({ error: vErr.message });
   if (!variant) return res.status(404).json({ error: 'Variant not found' });
 
   const sizeLabel = variant.cup_size ? `${variant.size || ''}${variant.cup_size}` : variant.size || null;
-  const { data: inserted, error: insErr } = await supabaseAdmin
-    .from('back_in_stock_alerts')
-    .insert({
-      variant_id: variant.id,
-      product_id: variant.product_id,
-      email: cleanEmail,
-      size: sizeLabel,
-      color: variant.color || null,
-      status: 'pending',
-    })
-    .select()
-    .single();
-
-  if (insErr) {
+  try {
+    const { rows } = await query(
+      `INSERT INTO back_in_stock_alerts (variant_id, product_id, email, size, color, status)
+       VALUES ($1, $2, $3, $4, $5, 'pending')
+       RETURNING *`,
+      [variant.id, variant.product_id, cleanEmail, sizeLabel, variant.color || null]
+    );
+    res.status(201).json({ subscribed: true, alert: rows[0] });
+  } catch (insErr) {
     if (insErr.code === '23505') {
       return res.json({ subscribed: true, already_subscribed: true });
     }
     return res.status(400).json({ error: insErr.message });
   }
-
-  res.status(201).json({ subscribed: true, alert: inserted });
 });
 
 export default router;

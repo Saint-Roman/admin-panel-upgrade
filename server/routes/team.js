@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import {
   ALL_PERMISSION_KEYS,
   ROLE_PERMISSIONS,
@@ -110,20 +111,23 @@ async function fetchAllAuthUserEmails() {
 async function expireStaleSessions() {
   const nowIso = new Date().toISOString();
   try {
-    const { data: stale } = await supabaseAdmin
-      .from('employee_sessions')
-      .select('id, login_at')
-      .eq('status', 'active')
-      .lte('expires_at', nowIso);
+    const { rows: stale } = await query(
+      `SELECT id, login_at
+       FROM employee_sessions
+       WHERE status = 'active' AND expires_at <= $1`,
+      [nowIso]
+    );
 
-    if (stale && stale.length > 0) {
+    if (stale.length > 0) {
       const nowMs = Date.now();
       for (const s of stale) {
         const dur = s.login_at ? Math.max(0, Math.round((nowMs - new Date(s.login_at).getTime()) / 1000)) : 0;
-        await supabaseAdmin
-          .from('employee_sessions')
-          .update({ status: 'expired', logout_at: nowIso, duration_seconds: dur })
-          .eq('id', s.id);
+        await query(
+          `UPDATE employee_sessions
+           SET status = 'expired', logout_at = $1, duration_seconds = $2
+           WHERE id = $3`,
+          [nowIso, dur, s.id]
+        );
       }
     }
   } catch {
@@ -137,18 +141,21 @@ async function revokeAllActiveSessionsForUser(profileId, actor, reason = 'Revoke
   let revokedCount = 0;
 
   try {
-    const { data: activeSessions } = await supabaseAdmin
-      .from('employee_sessions')
-      .select('id, login_at')
-      .eq('profile_id', profileId)
-      .eq('status', 'active');
+    const { rows: activeSessions } = await query(
+      `SELECT id, login_at
+       FROM employee_sessions
+       WHERE profile_id = $1 AND status = 'active'`,
+      [profileId]
+    );
 
-    for (const s of activeSessions ?? []) {
+    for (const s of activeSessions) {
       const dur = s.login_at ? Math.max(0, Math.round((now.getTime() - new Date(s.login_at).getTime()) / 1000)) : 0;
-      await supabaseAdmin
-        .from('employee_sessions')
-        .update({ status: 'revoked', logout_at: nowIso, duration_seconds: dur })
-        .eq('id', s.id);
+      await query(
+        `UPDATE employee_sessions
+         SET status = 'revoked', logout_at = $1, duration_seconds = $2
+         WHERE id = $3`,
+        [nowIso, dur, s.id]
+      );
       revokedCount += 1;
     }
   } catch {
@@ -178,18 +185,17 @@ router.get('/overview', async (req, res) => {
     const nowIso = new Date().toISOString();
 
     const [teamsRes, profilesRes, activeSessionsRes] = await Promise.all([
-      supabaseAdmin.from('teams').select('id, is_active'),
-      supabaseAdmin.from('profiles').select('id, is_active, employment_status'),
-      supabaseAdmin
-        .from('employee_sessions')
-        .select('profile_id')
-        .eq('status', 'active')
-        .gt('expires_at', nowIso),
+      query('SELECT id, is_active FROM teams'),
+      query('SELECT id, is_active, employment_status FROM profiles'),
+      query(
+        `SELECT profile_id FROM employee_sessions WHERE status = 'active' AND expires_at > $1`,
+        [nowIso]
+      ),
     ]);
 
-    const teams = teamsRes.data ?? [];
-    const profiles = profilesRes.data ?? [];
-    const onlineProfileIds = new Set((activeSessionsRes.data ?? []).map((s) => s.profile_id).filter(Boolean));
+    const teams = teamsRes.rows ?? [];
+    const profiles = profilesRes.rows ?? [];
+    const onlineProfileIds = new Set((activeSessionsRes.rows ?? []).map((s) => s.profile_id).filter(Boolean));
 
     const activeEmployees = profiles.filter(
       (p) => p.is_active !== false && p.employment_status !== 'terminated'
@@ -211,21 +217,22 @@ router.get('/overview', async (req, res) => {
 // ─── Teams / Departments CRUD ───────────────────────────────────────────
 router.get('/teams', async (req, res) => {
   try {
-    const [{ data: teams, error }, { data: profiles }] = await Promise.all([
-      supabaseAdmin.from('teams').select('*').order('name', { ascending: true }),
-      supabaseAdmin.from('profiles').select('id, full_name, employee_id, designation, role, team_id, is_active'),
+    const [teamsRes, profilesRes] = await Promise.all([
+      query('SELECT * FROM teams ORDER BY name ASC'),
+      query('SELECT id, full_name, employee_id, designation, role, team_id, is_active FROM profiles'),
     ]);
 
-    if (error) return res.status(500).json({ error: error.message, code: 'DB_ERROR' });
+    const teams = teamsRes.rows ?? [];
+    const profiles = profilesRes.rows ?? [];
 
     const membersByTeam = new Map();
-    for (const p of profiles ?? []) {
+    for (const p of profiles) {
       if (!p.team_id) continue;
       if (!membersByTeam.has(p.team_id)) membersByTeam.set(p.team_id, []);
       membersByTeam.get(p.team_id).push(p);
     }
 
-    const enriched = (teams ?? []).map((t) => {
+    const enriched = teams.map((t) => {
       const members = membersByTeam.get(t.id) ?? [];
       return {
         ...t,
@@ -243,14 +250,17 @@ router.get('/teams', async (req, res) => {
 
 router.post('/teams', validateBody(teamSchema), async (req, res) => {
   const { name, description, is_active } = req.body;
-  const { data, error } = await supabaseAdmin
-    .from('teams')
-    .insert({ name, description: description || null, is_active })
-    .select()
-    .single();
-
-  if (error) {
-    const dup = error.message?.toLowerCase().includes('duplicate');
+  let data;
+  try {
+    const { rows } = await query(
+      `INSERT INTO teams (name, description, is_active)
+       VALUES ($1, $2, $3)
+       RETURNING *`,
+      [name, description || null, is_active]
+    );
+    data = rows[0];
+  } catch (error) {
+    const dup = error.code === '23505' || error.message?.toLowerCase().includes('duplicate');
     return res.status(dup ? 409 : 400).json({
       error: dup ? `Team "${name}" already exists` : error.message,
       code: dup ? 'DUPLICATE_TEAM' : 'DB_ERROR',
@@ -271,65 +281,75 @@ router.post('/teams', validateBody(teamSchema), async (req, res) => {
 });
 
 router.put('/teams/:id', validateBody(teamSchema.partial()), async (req, res) => {
-  const { data: before } = await supabaseAdmin.from('teams').select('*').eq('id', req.params.id).maybeSingle();
-  if (!before) return res.status(404).json({ error: 'Team not found', code: 'NOT_FOUND' });
+  try {
+    const beforeRes = await query('SELECT * FROM teams WHERE id = $1 LIMIT 1', [req.params.id]);
+    const before = beforeRes.rows[0] ?? null;
+    if (!before) return res.status(404).json({ error: 'Team not found', code: 'NOT_FOUND' });
 
-  const patch = { ...req.body, updated_at: new Date().toISOString() };
-  const { data, error } = await supabaseAdmin
-    .from('teams')
-    .update(patch)
-    .eq('id', req.params.id)
-    .select()
-    .single();
+    const patch = { ...req.body, updated_at: new Date().toISOString() };
+    const entries = Object.entries(patch);
+    const setClauses = entries.map(([col], idx) => `"${col}" = $${idx + 1}`);
+    const values = [...entries.map(([, val]) => val), req.params.id];
 
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+    const { rows } = await query(
+      `UPDATE teams SET ${setClauses.join(', ')} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    const data = rows[0];
 
-  await logAudit({
-    actorEmail: req.user.email,
-    actorRole: req.user.role,
-    action: 'team_updated',
-    entityType: 'team',
-    entityId: data.id,
-    before,
-    after: data,
-    ip: req.ip,
-  });
+    await logAudit({
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'team_updated',
+      entityType: 'team',
+      entityId: data.id,
+      before,
+      after: data,
+      ip: req.ip,
+    });
 
-  res.json({ team: data });
+    res.json({ team: data });
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
+  }
 });
 
 router.delete('/teams/:id', async (req, res) => {
-  const { data: before } = await supabaseAdmin.from('teams').select('*').eq('id', req.params.id).maybeSingle();
-  if (!before) return res.status(404).json({ error: 'Team not found', code: 'NOT_FOUND' });
+  try {
+    const beforeRes = await query('SELECT * FROM teams WHERE id = $1 LIMIT 1', [req.params.id]);
+    const before = beforeRes.rows[0] ?? null;
+    if (!before) return res.status(404).json({ error: 'Team not found', code: 'NOT_FOUND' });
 
-  // Requirement: Do not allow deletion while active employees are assigned; require reassignment first.
-  const { data: assigned } = await supabaseAdmin
-    .from('profiles')
-    .select('id, full_name, is_active')
-    .eq('team_id', req.params.id);
+    // Requirement: Do not allow deletion while active employees are assigned; require reassignment first.
+    const { rows: assigned } = await query(
+      'SELECT id, full_name, is_active FROM profiles WHERE team_id = $1',
+      [req.params.id]
+    );
 
-  const activeAssigned = (assigned ?? []).filter((p) => p.is_active !== false);
-  if (activeAssigned.length > 0) {
-    return res.status(409).json({
-      error: `Cannot delete team "${before.name}" while ${activeAssigned.length} active employee(s) are assigned. Reassign them to another team first.`,
-      code: 'TEAM_HAS_ACTIVE_EMPLOYEES',
+    const activeAssigned = assigned.filter((p) => p.is_active !== false);
+    if (activeAssigned.length > 0) {
+      return res.status(409).json({
+        error: `Cannot delete team "${before.name}" while ${activeAssigned.length} active employee(s) are assigned. Reassign them to another team first.`,
+        code: 'TEAM_HAS_ACTIVE_EMPLOYEES',
+      });
+    }
+
+    await query('DELETE FROM teams WHERE id = $1', [req.params.id]);
+
+    await logAudit({
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'team_deleted',
+      entityType: 'team',
+      entityId: req.params.id,
+      before,
+      ip: req.ip,
     });
+
+    res.status(204).send();
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
   }
-
-  const { error } = await supabaseAdmin.from('teams').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message, code: 'DB_ERROR' });
-
-  await logAudit({
-    actorEmail: req.user.email,
-    actorRole: req.user.role,
-    action: 'team_deleted',
-    entityType: 'team',
-    entityId: req.params.id,
-    before,
-    ip: req.ip,
-  });
-
-  res.status(204).send();
 });
 
 // ─── Login & Session Monitoring ─────────────────────────────────────────
@@ -339,26 +359,46 @@ router.get('/sessions', async (req, res) => {
 
     const { search, team_id, status, profile_id, from, to } = req.query;
 
-    let query = supabaseAdmin
-      .from('employee_sessions')
-      .select('*, team:teams(id, name)')
-      .order('login_at', { ascending: false })
-      .limit(200);
-
-    if (team_id && team_id !== 'all') query = query.eq('team_id', team_id);
-    if (status && status !== 'all') query = query.eq('status', status);
-    if (profile_id) query = query.eq('profile_id', profile_id);
-    if (from) query = query.gte('login_at', new Date(String(from)).toISOString());
+    const conditions = [];
+    const params = [];
+    if (team_id && team_id !== 'all') {
+      params.push(team_id);
+      conditions.push(`es.team_id = $${params.length}`);
+    }
+    if (status && status !== 'all') {
+      params.push(status);
+      conditions.push(`es.status = $${params.length}`);
+    }
+    if (profile_id) {
+      params.push(profile_id);
+      conditions.push(`es.profile_id = $${params.length}`);
+    }
+    if (from) {
+      params.push(new Date(String(from)).toISOString());
+      conditions.push(`es.login_at >= $${params.length}`);
+    }
     if (to) {
       const end = new Date(String(to));
       end.setHours(23, 59, 59, 999);
-      query = query.lte('login_at', end.toISOString());
+      params.push(end.toISOString());
+      conditions.push(`es.login_at <= $${params.length}`);
     }
 
-    const { data, error } = await query;
-    if (error) return res.status(500).json({ error: error.message, code: 'DB_ERROR' });
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const { rows: rawRows } = await query(
+      `SELECT es.*, t.id AS _team_id, t.name AS _team_name
+       FROM employee_sessions es
+       LEFT JOIN teams t ON t.id = es.team_id
+       ${whereSql}
+       ORDER BY es.login_at DESC
+       LIMIT 200`,
+      params
+    );
 
-    let rows = data ?? [];
+    let rows = rawRows.map(({ _team_id, _team_name, ...rest }) => ({
+      ...rest,
+      team: _team_id ? { id: _team_id, name: _team_name } : null,
+    }));
     if (search) {
       const term = String(search).trim().toLowerCase();
       rows = rows.filter(
@@ -391,27 +431,26 @@ router.get('/', async (req, res) => {
     const nowIso = new Date().toISOString();
 
     const [profilesRes, emailById, teamsRes, activeSessionsRes] = await Promise.all([
-      supabaseAdmin.from('profiles').select('*').order('created_at', { ascending: false }),
+      query('SELECT * FROM profiles ORDER BY created_at DESC'),
       fetchAllAuthUserEmails(),
-      supabaseAdmin.from('teams').select('id, name, is_active'),
-      supabaseAdmin
-        .from('employee_sessions')
-        .select('id, profile_id, last_activity_at, expires_at')
-        .eq('status', 'active')
-        .gt('expires_at', nowIso),
+      query('SELECT id, name, is_active FROM teams'),
+      query(
+        `SELECT id, profile_id, last_activity_at, expires_at
+         FROM employee_sessions
+         WHERE status = 'active' AND expires_at > $1`,
+        [nowIso]
+      ),
     ]);
 
-    if (profilesRes.error) return res.status(500).json({ error: profilesRes.error.message, code: 'DB_ERROR' });
-
-    const teamMap = new Map((teamsRes.data ?? []).map((t) => [t.id, t]));
+    const teamMap = new Map((teamsRes.rows ?? []).map((t) => [t.id, t]));
     const activeByProfile = new Map();
-    for (const s of activeSessionsRes.data ?? []) {
+    for (const s of activeSessionsRes.rows ?? []) {
       if (s.profile_id && !activeByProfile.has(s.profile_id)) {
         activeByProfile.set(s.profile_id, s);
       }
     }
 
-    let members = (profilesRes.data ?? []).map((p) => {
+    let members = (profilesRes.rows ?? []).map((p) => {
       const team = p.team_id ? teamMap.get(p.team_id) : null;
       const activeSess = activeByProfile.get(p.id) || null;
       return {
@@ -467,15 +506,15 @@ router.post('/', validateBody(createEmployeeSchema), async (req, res) => {
   const username = body.username ? body.username.trim().toLowerCase() : loginEmail.split('@')[0];
 
   // Uniqueness pre-checks for employee_id and username
-  const [{ data: dupEmp }, { data: dupUser }] = await Promise.all([
-    supabaseAdmin.from('profiles').select('id').ilike('employee_id', employeeId).maybeSingle(),
-    supabaseAdmin.from('profiles').select('id').ilike('username', username).maybeSingle(),
+  const [dupEmpRes, dupUserRes] = await Promise.all([
+    query('SELECT id FROM profiles WHERE LOWER(employee_id) = LOWER($1) LIMIT 1', [employeeId]),
+    query('SELECT id FROM profiles WHERE LOWER(username) = LOWER($1) LIMIT 1', [username]),
   ]);
 
-  if (dupEmp) {
+  if (dupEmpRes.rows[0]) {
     return res.status(409).json({ error: `Employee ID "${employeeId}" is already in use`, code: 'DUPLICATE_EMPLOYEE_ID' });
   }
-  if (dupUser) {
+  if (dupUserRes.rows[0]) {
     return res.status(409).json({ error: `Username "${username}" is already in use`, code: 'DUPLICATE_USERNAME' });
   }
 
@@ -490,35 +529,62 @@ router.post('/', validateBody(createEmployeeSchema), async (req, res) => {
 
   if (error) return res.status(400).json({ error: error.message, code: 'USER_CREATE_FAILED' });
 
-  const profilePatch = {
-    role: body.role,
-    full_name: body.full_name,
-    employee_id: employeeId,
-    username,
-    personal_email: body.personal_email || null,
-    phone: body.phone || null,
-    address: body.address || null,
-    team_id: body.team_id || null,
-    designation: body.designation || null,
-    date_of_joining: body.date_of_joining || null,
-    employment_status: body.employment_status || 'active',
-    custom_permissions:
-      Array.isArray(body.custom_permissions) && body.custom_permissions.length > 0
-        ? body.custom_permissions
-        : null,
-    is_active: body.employment_status !== 'terminated',
-    must_change_password: true,
-    updated_at: new Date().toISOString(),
-  };
+  const customPermissionsJson =
+    Array.isArray(body.custom_permissions) && body.custom_permissions.length > 0
+      ? JSON.stringify(body.custom_permissions)
+      : null;
 
-  const { data: savedProfile, error: profErr } = await supabaseAdmin
-    .from('profiles')
-    .update(profilePatch)
-    .eq('id', created.user.id)
-    .select()
-    .single();
-
-  if (profErr) {
+  // Upsert into AWS RDS `profiles` directly because Supabase's `on_auth_user_created`
+  // trigger does not fire against AWS RDS.
+  let savedProfile;
+  try {
+    const { rows } = await query(
+      `INSERT INTO profiles (
+        id, role, full_name, employee_id, username, personal_email,
+        phone, address, team_id, designation, date_of_joining,
+        employment_status, custom_permissions, is_active, must_change_password, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10, $11,
+        $12, $13::jsonb, $14, true, $15
+      )
+      ON CONFLICT (id) DO UPDATE SET
+        role = EXCLUDED.role,
+        full_name = EXCLUDED.full_name,
+        employee_id = EXCLUDED.employee_id,
+        username = EXCLUDED.username,
+        personal_email = EXCLUDED.personal_email,
+        phone = EXCLUDED.phone,
+        address = EXCLUDED.address,
+        team_id = EXCLUDED.team_id,
+        designation = EXCLUDED.designation,
+        date_of_joining = EXCLUDED.date_of_joining,
+        employment_status = EXCLUDED.employment_status,
+        custom_permissions = EXCLUDED.custom_permissions,
+        is_active = EXCLUDED.is_active,
+        must_change_password = EXCLUDED.must_change_password,
+        updated_at = EXCLUDED.updated_at
+      RETURNING *`,
+      [
+        created.user.id,
+        body.role,
+        body.full_name,
+        employeeId,
+        username,
+        body.personal_email || null,
+        body.phone || null,
+        body.address || null,
+        body.team_id || null,
+        body.designation || null,
+        body.date_of_joining || null,
+        body.employment_status || 'active',
+        customPermissionsJson,
+        body.employment_status !== 'terminated',
+        new Date().toISOString(),
+      ]
+    );
+    savedProfile = rows[0];
+  } catch (profErr) {
     return res.status(400).json({ error: profErr.message, code: 'PROFILE_UPDATE_FAILED' });
   }
 
@@ -550,7 +616,8 @@ router.put('/:id', validateBody(updateEmployeeSchema), async (req, res) => {
   const id = req.params.id;
   const { reason, ...fields } = req.body;
 
-  const { data: before } = await supabaseAdmin.from('profiles').select('*').eq('id', id).maybeSingle();
+  const beforeRes = await query('SELECT * FROM profiles WHERE id = $1 LIMIT 1', [id]);
+  const before = beforeRes.rows[0] ?? null;
   if (!before) return res.status(404).json({ error: 'Employee not found', code: 'NOT_FOUND' });
 
   // Prevent Super Admin from deactivating themselves
@@ -571,21 +638,28 @@ router.put('/:id', validateBody(updateEmployeeSchema), async (req, res) => {
   if (fields.custom_permissions !== undefined) {
     patch.custom_permissions =
       Array.isArray(fields.custom_permissions) && fields.custom_permissions.length > 0
-        ? fields.custom_permissions
+        ? JSON.stringify(fields.custom_permissions)
         : null;
   }
   if (patch.employment_status === 'terminated') {
     patch.is_active = false;
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('profiles')
-    .update(patch)
-    .eq('id', id)
-    .select()
-    .single();
-
-  if (error) return res.status(400).json({ error: error.message, code: 'EMPLOYEE_UPDATE_FAILED' });
+  let data;
+  try {
+    const entries = Object.entries(patch);
+    const setClauses = entries.map(([col], idx) =>
+      col === 'custom_permissions' ? `"${col}" = $${idx + 1}::jsonb` : `"${col}" = $${idx + 1}`
+    );
+    const values = [...entries.map(([, val]) => val), id];
+    const { rows } = await query(
+      `UPDATE profiles SET ${setClauses.join(', ')} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    data = rows[0];
+  } catch (error) {
+    return res.status(400).json({ error: error.message, code: 'EMPLOYEE_UPDATE_FAILED' });
+  }
 
   const wasDeactivated = before.is_active !== false && data.is_active === false;
   const wasReactivated = before.is_active === false && data.is_active !== false;
@@ -632,7 +706,11 @@ router.put('/:id', validateBody(updateEmployeeSchema), async (req, res) => {
 
 router.post('/:id/reset-password', async (req, res) => {
   const id = req.params.id;
-  const { data: profile } = await supabaseAdmin.from('profiles').select('id, full_name, personal_email').eq('id', id).maybeSingle();
+  const profileRes = await query(
+    'SELECT id, full_name, personal_email FROM profiles WHERE id = $1 LIMIT 1',
+    [id]
+  );
+  const profile = profileRes.rows[0] ?? null;
   if (!profile) return res.status(404).json({ error: 'Employee not found', code: 'NOT_FOUND' });
 
   const tempPassword = generateSecureTempPassword();
@@ -641,10 +719,10 @@ router.post('/:id/reset-password', async (req, res) => {
   });
   if (error) return res.status(400).json({ error: error.message, code: 'PASSWORD_RESET_FAILED' });
 
-  await supabaseAdmin
-    .from('profiles')
-    .update({ must_change_password: true, updated_at: new Date().toISOString() })
-    .eq('id', id);
+  await query(
+    'UPDATE profiles SET must_change_password = true, updated_at = $1 WHERE id = $2',
+    [new Date().toISOString(), id]
+  );
 
   await revokeAllActiveSessionsForUser(id, req.user, 'Password reset by Super Admin');
 

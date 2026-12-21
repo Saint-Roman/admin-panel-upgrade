@@ -2,7 +2,7 @@
 // (server/routes/public.js) and the WhatsApp bot's ticket-handoff steps (server/lib/whatsappFlow.js),
 // so there's exactly one place that knows how a ticket gets created.
 
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 
 // Same stamp+random shape as generateOrderNumber() in server/routes/orders.js, prefixed TCK-
 // instead of SR- so a ticket number reads at a glance like an order number does.
@@ -23,10 +23,14 @@ export async function createTicket({
   source = 'contact_form',
   wa_conversation_id = null,
 }) {
-  const { data, error } = await supabaseAdmin
-    .from('support_tickets')
-    .insert({
-      ticket_number: generateTicketNumber(),
+  const { rows } = await query(
+    `INSERT INTO support_tickets (
+       ticket_number, customer_id, customer_name, customer_email, customer_phone,
+       subject, message, priority, source, wa_conversation_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING *`,
+    [
+      generateTicketNumber(),
       customer_id,
       customer_name,
       customer_email,
@@ -36,12 +40,10 @@ export async function createTicket({
       priority,
       source,
       wa_conversation_id,
-    })
-    .select()
-    .single();
+    ]
+  );
 
-  if (error) throw new Error(error.message);
-  return data;
+  return rows[0];
 }
 
 // Builds a ticket from a wa_conversations row — resolves the customer's real name/email if the
@@ -55,11 +57,11 @@ export async function createTicketFromConversation({ conversation, subject, mess
   let customerEmail = null;
 
   if (conversation.customer_id) {
-    const { data: customer } = await supabaseAdmin
-      .from('customers')
-      .select('name, email')
-      .eq('id', conversation.customer_id)
-      .maybeSingle();
+    const { rows } = await query(
+      'SELECT name, email FROM customers WHERE id = $1 LIMIT 1',
+      [conversation.customer_id]
+    );
+    const customer = rows[0];
     if (customer) {
       customerName = customer.name;
       customerEmail = customer.email;
@@ -79,7 +81,10 @@ export async function createTicketFromConversation({ conversation, subject, mess
   });
 
   if (handOff) {
-    await supabaseAdmin.from('wa_conversations').update({ status: 'handed_off' }).eq('id', conversation.id);
+    await query('UPDATE wa_conversations SET status = $1 WHERE id = $2', [
+      'handed_off',
+      conversation.id,
+    ]);
   }
 
   return ticket;

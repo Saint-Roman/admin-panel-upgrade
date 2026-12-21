@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { logAudit } from '../lib/audit.js';
 import { requirePermission } from '../lib/inventoryLedger.js';
@@ -36,14 +36,12 @@ function pickCategoryFields(body) {
 }
 
 router.get('/', requireAuth, requirePermission('products.view'), async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('categories')
-    .select('*')
-    .order('sort_order', { ascending: true })
-    .order('name', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ categories: data });
+  try {
+    const { rows } = await query('SELECT * FROM categories ORDER BY sort_order ASC, name ASC');
+    res.json({ categories: rows });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 
 router.post('/', requireAuth, requirePermission('products.edit'), async (req, res) => {
@@ -52,9 +50,18 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
     return res.status(400).json({ error: 'Category name and slug are required' });
   }
 
-  const { data, error } = await supabaseAdmin.from('categories').insert(payload).select().single();
-
-  if (error) {
+  let data;
+  try {
+    const entries = Object.entries(payload);
+    const cols = entries.map(([col]) => `"${col}"`).join(', ');
+    const placeholders = entries.map((_, idx) => `$${idx + 1}`).join(', ');
+    const values = entries.map(([, val]) => val);
+    const { rows } = await query(
+      `INSERT INTO categories (${cols}) VALUES (${placeholders}) RETURNING *`,
+      values
+    );
+    data = rows[0];
+  } catch (error) {
     if (error.code === '23505') {
       return res.status(409).json({ error: `Category slug "${payload.slug}" already exists`, code: 'DUPLICATE_SLUG' });
     }
@@ -79,14 +86,19 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
     return res.status(400).json({ error: 'A category cannot be its own parent' });
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('categories')
-    .update({ ...payload, updated_at: new Date().toISOString() })
-    .eq('id', req.params.id)
-    .select()
-    .single();
-
-  if (error) {
+  let data;
+  try {
+    const patch = { ...payload, updated_at: new Date().toISOString() };
+    const entries = Object.entries(patch);
+    const setClauses = entries.map(([col], idx) => `"${col}" = $${idx + 1}`).join(', ');
+    const values = [...entries.map(([, val]) => val), req.params.id];
+    const { rows } = await query(
+      `UPDATE categories SET ${setClauses} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Category not found' });
+    data = rows[0];
+  } catch (error) {
     if (error.code === '23505') {
       return res.status(409).json({ error: `Category slug "${payload.slug}" already exists`, code: 'DUPLICATE_SLUG' });
     }
@@ -105,20 +117,23 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
 });
 
 router.delete('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
-  const { data: before } = await supabaseAdmin.from('categories').select('name').eq('id', req.params.id).maybeSingle();
-  const { error } = await supabaseAdmin.from('categories').delete().eq('id', req.params.id);
+  try {
+    const beforeRes = await query('SELECT name FROM categories WHERE id = $1 LIMIT 1', [req.params.id]);
+    const before = beforeRes.rows[0] ?? null;
+    await query('DELETE FROM categories WHERE id = $1', [req.params.id]);
 
-  if (error) return res.status(400).json({ error: error.message });
+    logAudit({
+      actorEmail: req.user.email,
+      action: 'delete',
+      entityType: 'category',
+      entityId: req.params.id,
+      details: { name: before?.name },
+    });
 
-  logAudit({
-    actorEmail: req.user.email,
-    action: 'delete',
-    entityType: 'category',
-    entityId: req.params.id,
-    details: { name: before?.name },
-  });
-
-  res.status(204).send();
+    res.status(204).send();
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 });
 
 export default router;

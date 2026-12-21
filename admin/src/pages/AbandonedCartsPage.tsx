@@ -25,6 +25,7 @@ interface Customer {
   email: string | null
   phone: string | null
   whatsapp_opted_out?: boolean
+  email_marketing_consent?: boolean
 }
 
 interface AbandonedCart {
@@ -39,14 +40,20 @@ interface AbandonedCart {
 interface WhatsAppHealth {
   configured: boolean
   whatsapp_api_configured: boolean
+  email_fallback_configured?: boolean
+  email_provider?: string
+  any_channel_configured?: boolean
   template_name: string | null
   template_lang: string
+  enabled?: boolean
   abandon_hours: number
+  retry_limit?: number
   frequency_cap_hours: number
 }
 
 interface AbandonedCartsResponse {
   configured: boolean
+  any_channel_configured?: boolean
   health?: WhatsAppHealth
   hours: number
   carts: AbandonedCart[]
@@ -89,8 +96,9 @@ export function AbandonedCartsPage() {
   async function handleSendReminder(cart: AbandonedCart) {
     setSendingId(cart.id)
     try {
-      await apiFetch(`/abandoned-carts/${cart.id}/send-reminder`, { method: 'POST' })
-      toast.success(`Reminder sent to ${customerName(cart.customer)}`)
+      const res = await apiFetch(`/abandoned-carts/${cart.id}/send-reminder`, { method: 'POST' })
+      const channelLabel = res?.channel === 'email' ? 'via Email' : 'via WhatsApp'
+      toast.success(`Reminder sent ${channelLabel} to ${customerName(cart.customer)}`)
       refetch()
       refetchLogs()
     } catch (err) {
@@ -130,11 +138,19 @@ export function AbandonedCartsPage() {
           <Badge variant={data.health.configured ? 'default' : 'destructive'}>
             {data.health.configured ? 'WhatsApp Connected' : 'WhatsApp Not Configured'}
           </Badge>
+          <Badge variant={data.health.email_fallback_configured ? 'default' : 'outline'}>
+            {data.health.email_fallback_configured
+              ? `Email Fallback Ready (${data.health.email_provider || 'email'})`
+              : 'Email Fallback Not Configured'}
+          </Badge>
+          <Badge variant={data.health.enabled ? 'default' : 'secondary'}>
+            {data.health.enabled ? 'Scheduler Enabled' : 'Scheduler Paused'}
+          </Badge>
           <span className="text-muted-foreground">
             Template: <code>{data.health.template_name || 'unset'}</code> ({data.health.template_lang})
           </span>
           <span className="text-muted-foreground">
-            Delay: {data.health.abandon_hours}h · Frequency cap: 1 per {data.health.frequency_cap_hours}h
+            Delay: {data.health.abandon_hours}h · Retries: {data.health.retry_limit ?? 1} · Frequency cap: 1 per {data.health.frequency_cap_hours}h
           </span>
         </div>
       )}
@@ -142,7 +158,7 @@ export function AbandonedCartsPage() {
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
       {error && (
         <p className="text-sm text-destructive">
-          Couldn't load abandoned carts — connect Supabase and run the Phase 16 schema to enable this.
+          Couldn't load abandoned carts — verify AWS RDS connectivity and API status.
         </p>
       )}
 
@@ -182,17 +198,32 @@ export function AbandonedCartsPage() {
                   {new Date(cart.updated_at).toLocaleString('en-IN')}
                 </TableCell>
                 <TableCell className="text-right">
-                  <Button
-                    size="sm"
-                    disabled={!data.configured || !cart.customer?.phone || Boolean(cart.customer?.whatsapp_opted_out) || sendingId === cart.id}
-                    onClick={() => handleSendReminder(cart)}
-                  >
-                    {cart.customer?.whatsapp_opted_out
-                      ? 'Opted out'
-                      : sendingId === cart.id
-                      ? 'Sending…'
-                      : 'Send reminder'}
-                  </Button>
+                  {(() => {
+                    const canWhatsApp = Boolean(data.configured && cart.customer?.phone && !cart.customer?.whatsapp_opted_out)
+                    const canEmail = Boolean(
+                      data.health?.email_fallback_configured &&
+                        cart.customer?.email &&
+                        cart.customer?.email_marketing_consent
+                    )
+                    const canSend = canWhatsApp || canEmail
+                    return (
+                      <Button
+                        size="sm"
+                        disabled={!canSend || sendingId === cart.id}
+                        onClick={() => handleSendReminder(cart)}
+                      >
+                        {!canSend && cart.customer?.whatsapp_opted_out
+                          ? 'Opted out'
+                          : sendingId === cart.id
+                          ? 'Sending…'
+                          : canWhatsApp
+                          ? 'Send reminder'
+                          : canEmail
+                          ? 'Send email'
+                          : 'Send reminder'}
+                      </Button>
+                    )
+                  })()}
                 </TableCell>
               </TableRow>
             ))}

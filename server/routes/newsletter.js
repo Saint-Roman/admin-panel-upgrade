@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 
 const router = Router();
@@ -7,45 +7,63 @@ const router = Router();
 router.use(requireAuth);
 
 // GET /api/newsletter — the signup list for the admin.
-//
-// Paged rather than "select everything and count in JS": this table only grows, and an
-// unbounded select would eventually either truncate silently at PostgREST's row cap (giving
-// a wrong count with no error) or pull the whole list on every page load.
 router.get('/', async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 50, 200);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const { subscribed } = req.query;
 
-  let query = supabaseAdmin
-    .from('newsletter_subscribers')
-    .select('id, email, source, is_subscribed, unsubscribed_at, created_at', { count: 'exact' })
-    .order('created_at', { ascending: false })
-    .range(offset, offset + limit - 1);
+  const conditions = [];
+  const params = [];
 
-  if (subscribed === 'true') query = query.eq('is_subscribed', true);
-  if (subscribed === 'false') query = query.eq('is_subscribed', false);
+  if (subscribed === 'true') {
+    params.push(true);
+    conditions.push(`is_subscribed = $${params.length}`);
+  } else if (subscribed === 'false') {
+    params.push(false);
+    conditions.push(`is_subscribed = $${params.length}`);
+  }
 
-  const { data, error, count } = await query;
-  if (error) return res.status(500).json({ error: error.message });
+  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const dataParams = [...params, limit, offset];
 
-  res.json({ subscribers: data, total: count ?? data.length, limit, offset });
+  try {
+    const [dataRes, countRes] = await Promise.all([
+      query(
+        `SELECT id, email, source, is_subscribed, unsubscribed_at, created_at
+         FROM newsletter_subscribers
+         ${whereSql}
+         ORDER BY created_at DESC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        dataParams
+      ),
+      query(
+        `SELECT COUNT(*)::int AS total FROM newsletter_subscribers ${whereSql}`,
+        params
+      ),
+    ]);
+
+    const data = dataRes.rows;
+    const count = countRes.rows[0]?.total;
+    res.json({ subscribers: data, total: count ?? data.length, limit, offset });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 // GET /api/newsletter/export — the whole subscribed list as CSV, for importing into whichever
-// email tool the store ends up using. Paged internally so this doesn't depend on the row cap.
+// email tool the store ends up using.
 router.get('/export', requireRole('admin'), async (req, res) => {
-  const rows = [];
-  const PAGE = 1000;
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabaseAdmin
-      .from('newsletter_subscribers')
-      .select('email, source, is_subscribed, created_at')
-      .eq('is_subscribed', true)
-      .order('created_at', { ascending: false })
-      .range(from, from + PAGE - 1);
-    if (error) return res.status(500).json({ error: error.message });
-    rows.push(...data);
-    if (data.length < PAGE) break;
+  let rows;
+  try {
+    const result = await query(
+      `SELECT email, source, is_subscribed, created_at
+       FROM newsletter_subscribers
+       WHERE is_subscribed = true
+       ORDER BY created_at DESC`
+    );
+    rows = result.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 
   // Prefix any value starting with = + - @ with a quote so spreadsheet apps treat it as text
@@ -70,19 +88,21 @@ router.get('/export', requireRole('admin'), async (req, res) => {
 // rather than a delete so the opt-out is retained.
 router.put('/:id', requireRole('admin'), async (req, res) => {
   const isSubscribed = Boolean(req.body?.is_subscribed);
-  const { data, error } = await supabaseAdmin
-    .from('newsletter_subscribers')
-    .update({
-      is_subscribed: isSubscribed,
-      unsubscribed_at: isSubscribed ? null : new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', req.params.id)
-    .select('id, email, is_subscribed, unsubscribed_at')
-    .single();
+  const now = new Date().toISOString();
 
-  if (error) return res.status(400).json({ error: error.message });
-  res.json({ subscriber: data });
+  try {
+    const { rows } = await query(
+      `UPDATE newsletter_subscribers
+       SET is_subscribed = $1, unsubscribed_at = $2, updated_at = $3
+       WHERE id = $4
+       RETURNING id, email, is_subscribed, unsubscribed_at`,
+      [isSubscribed, isSubscribed ? null : now, now, req.params.id]
+    );
+    if (!rows[0]) return res.status(400).json({ error: 'Subscriber not found' });
+    res.json({ subscriber: rows[0] });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 export default router;

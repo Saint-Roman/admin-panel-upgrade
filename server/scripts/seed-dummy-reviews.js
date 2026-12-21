@@ -6,7 +6,7 @@ import dotenv from 'dotenv';
 // (bare `dotenv/config` resolves relative to process.cwd(), not this file's location).
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '../.env') });
 
-const { supabaseAdmin } = await import('../config/supabase.js');
+const { pool, query } = await import('../config/db.js');
 
 // One-time dummy-data seed so the new rating/review feature has something to show on products
 // that don't have any real reviews yet. Only touches products with zero existing reviews, so
@@ -34,57 +34,57 @@ function pickRandomReviews(count) {
   return shuffled.slice(0, count);
 }
 
-const { data: products, error: productsError } = await supabaseAdmin
-  .from('products')
-  .select('id, name');
+try {
+  const { rows: products } = await query('SELECT id, name FROM products');
 
-if (productsError) {
-  console.error('Failed to fetch products:', productsError.message);
-  process.exit(1);
-}
+  if (!products || products.length === 0) {
+    console.log('No products found. Nothing to seed.');
+  } else {
+    const { rows: existingReviews } = await query('SELECT DISTINCT product_id FROM product_reviews');
+    const productsWithReviews = new Set((existingReviews || []).map((r) => r.product_id));
+    const targets = products.filter((p) => !productsWithReviews.has(p.id));
 
-if (!products || products.length === 0) {
-  console.log('No products found. Nothing to seed.');
-  process.exit(0);
-}
+    if (targets.length === 0) {
+      console.log('Every product already has at least one review. Nothing to seed.');
+    } else {
+      console.log(`Seeding dummy reviews for ${targets.length} product(s) with no existing reviews...`);
 
-const { data: existingReviews, error: reviewsError } = await supabaseAdmin
-  .from('product_reviews')
-  .select('product_id');
+      for (const product of targets) {
+        const reviewCount = 3 + Math.floor(Math.random() * 4); // 3–6 reviews per product
+        const rows = pickRandomReviews(reviewCount).map((r) => ({
+          product_id: product.id,
+          author_name: r.author_name,
+          rating: r.rating,
+          title: r.title,
+          body: r.body,
+          is_published: true,
+        }));
 
-if (reviewsError) {
-  console.error('Failed to fetch existing reviews:', reviewsError.message);
-  process.exit(1);
-}
+        const values = [];
+        const placeholders = rows.map((row) => {
+          const base = values.length;
+          values.push(row.product_id, row.author_name, row.rating, row.title, row.body, row.is_published);
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
+        });
 
-const productsWithReviews = new Set((existingReviews || []).map((r) => r.product_id));
-const targets = products.filter((p) => !productsWithReviews.has(p.id));
+        try {
+          await query(
+            `INSERT INTO product_reviews (product_id, author_name, rating, title, body, is_published)
+             VALUES ${placeholders.join(', ')}`,
+            values
+          );
+          console.log(`  ✓ ${product.name} → ${rows.length} review(s)`);
+        } catch (insertError) {
+          console.error(`  ✗ ${product.name} (${product.id}): ${insertError.message}`);
+        }
+      }
 
-if (targets.length === 0) {
-  console.log('Every product already has at least one review. Nothing to seed.');
-  process.exit(0);
-}
-
-console.log(`Seeding dummy reviews for ${targets.length} product(s) with no existing reviews...`);
-
-for (const product of targets) {
-  const reviewCount = 3 + Math.floor(Math.random() * 4); // 3–6 reviews per product
-  const rows = pickRandomReviews(reviewCount).map((r) => ({
-    product_id: product.id,
-    author_name: r.author_name,
-    rating: r.rating,
-    title: r.title,
-    body: r.body,
-    is_published: true,
-  }));
-
-  const { error: insertError } = await supabaseAdmin.from('product_reviews').insert(rows);
-
-  if (insertError) {
-    console.error(`  ✗ ${product.name} (${product.id}): ${insertError.message}`);
-    continue;
+      console.log('Seed complete.');
+    }
   }
-  console.log(`  ✓ ${product.name} → ${rows.length} review(s)`);
+} catch (error) {
+  console.error('Seed failed:', error.message);
+  process.exitCode = 1;
+} finally {
+  await pool.end();
 }
-
-console.log('Seed complete.');

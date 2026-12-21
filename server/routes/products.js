@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { query, withTransaction } from '../config/db.js';
 import { supabaseAdmin } from '../config/supabase.js';
 import { requireAuth } from '../middleware/auth.js';
 import { logAudit } from '../lib/audit.js';
@@ -7,7 +8,34 @@ import { adjustStock, requirePermission } from '../lib/inventoryLedger.js';
 
 const router = Router();
 
-const PRODUCT_SELECT = '*, category:categories(id, name), product_variants(*), product_images(*)';
+const PRODUCT_WITH_RELATIONS_SELECT = `
+  SELECT
+    p.*,
+    CASE
+      WHEN c.id IS NOT NULL THEN json_build_object('id', c.id, 'name', c.name)
+      ELSE NULL
+    END AS category,
+    COALESCE(
+      (SELECT json_agg(pv.*) FROM product_variants pv WHERE pv.product_id = p.id),
+      '[]'::json
+    ) AS product_variants,
+    COALESCE(
+      (SELECT json_agg(pi.*) FROM product_images pi WHERE pi.product_id = p.id),
+      '[]'::json
+    ) AS product_images
+  FROM products p
+  LEFT JOIN categories c ON c.id = p.category_id
+`;
+
+const PRODUCT_WITH_VARIANTS_SELECT = `
+  SELECT
+    p.*,
+    COALESCE(
+      (SELECT json_agg(pv.*) FROM product_variants pv WHERE pv.product_id = p.id),
+      '[]'::json
+    ) AS product_variants
+  FROM products p
+`;
 
 const PRODUCT_ALLOWED_FIELDS = [
   'name',
@@ -37,26 +65,154 @@ const PRODUCT_ALLOWED_FIELDS = [
   'unpublish_at',
 ];
 
+const PRODUCT_MUTABLE_COLUMNS = new Set([
+  ...PRODUCT_ALLOWED_FIELDS,
+  'barcode',
+  'archived_at',
+  'merged_into_product_id',
+  'updated_at',
+]);
+
+const VARIANT_ALLOWED_COLUMNS = [
+  'product_id',
+  'size',
+  'cup_size',
+  'color',
+  'sku',
+  'barcode',
+  'price',
+  'compare_at_price',
+  'pack_size',
+  'is_active',
+  'stock_quantity',
+  'reserved_quantity',
+  'inbound_quantity',
+  'damaged_quantity',
+  'quarantined_quantity',
+];
+
+const IMAGE_ALLOWED_COLUMNS = [
+  'product_id',
+  'variant_id',
+  'url',
+  'alt_text',
+  'position',
+  'sort_order',
+  'color',
+];
+
+function serializeProductColumnValue(key, value) {
+  if (key === 'specifications') {
+    return typeof value === 'string' ? value : JSON.stringify(value ?? {});
+  }
+  if (key === 'tags') {
+    return Array.isArray(value) ? value : [];
+  }
+  return value;
+}
+
+function productPlaceholder(key, index) {
+  if (key === 'specifications') return `$${index}::jsonb`;
+  return `$${index}`;
+}
+
+function buildProductInsert(payload) {
+  const columns = [];
+  const placeholders = [];
+  const params = [];
+
+  for (const [key, value] of Object.entries(payload)) {
+    if (!PRODUCT_MUTABLE_COLUMNS.has(key) || value === undefined) continue;
+    params.push(serializeProductColumnValue(key, value));
+    columns.push(key);
+    placeholders.push(productPlaceholder(key, params.length));
+  }
+
+  return {
+    sql: `INSERT INTO products (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`,
+    params,
+  };
+}
+
+function buildProductUpdate(payload, id) {
+  const assignments = [];
+  const params = [];
+
+  for (const [key, value] of Object.entries(payload)) {
+    if (!PRODUCT_MUTABLE_COLUMNS.has(key) || value === undefined) continue;
+    params.push(serializeProductColumnValue(key, value));
+    assignments.push(`${key} = ${productPlaceholder(key, params.length)}`);
+  }
+
+  params.push(id);
+  return {
+    sql: `UPDATE products SET ${assignments.join(', ')} WHERE id = $${params.length} RETURNING *`,
+    params,
+  };
+}
+
+async function insertProductVariants(exec, rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const columns = VARIANT_ALLOWED_COLUMNS.filter((col) => rows.some((row) => row[col] !== undefined));
+  const params = [];
+  const valueTuples = rows.map((row) => {
+    const placeholders = columns.map((col) => {
+      if (row[col] === undefined) return 'DEFAULT';
+      params.push(row[col]);
+      return `$${params.length}`;
+    });
+    return `(${placeholders.join(', ')})`;
+  });
+
+  const sql = `INSERT INTO product_variants (${columns.join(', ')}) VALUES ${valueTuples.join(', ')} RETURNING *`;
+  const { rows: inserted } = await exec(sql, params);
+  return inserted;
+}
+
+async function insertProductImages(exec, productId, images) {
+  if (!Array.isArray(images) || images.length === 0) return [];
+  const normalizedRows = images.map((img) => ({
+    ...img,
+    product_id: productId,
+  }));
+  const columns = IMAGE_ALLOWED_COLUMNS.filter((col) =>
+    normalizedRows.some((row) => row[col] !== undefined)
+  );
+  const params = [];
+  const valueTuples = normalizedRows.map((row) => {
+    const placeholders = columns.map((col) => {
+      if (row[col] === undefined) return 'DEFAULT';
+      params.push(row[col]);
+      return `$${params.length}`;
+    });
+    return `(${placeholders.join(', ')})`;
+  });
+
+  const sql = `INSERT INTO product_images (${columns.join(', ')}) VALUES ${valueTuples.join(', ')} RETURNING *`;
+  const { rows: inserted } = await exec(sql, params);
+  return inserted;
+}
+
 async function applyScheduledPublishing() {
   const nowIso = new Date().toISOString();
   await Promise.all([
-    supabaseAdmin
-      .from('products')
-      .update({ status: 'active', updated_at: nowIso })
-      .eq('status', 'draft')
-      .not('publish_at', 'is', null)
-      .lte('publish_at', nowIso)
-      .or(`unpublish_at.is.null,unpublish_at.gt.${nowIso}`)
-      .then(() => {})
-      .catch(() => {}),
-    supabaseAdmin
-      .from('products')
-      .update({ status: 'draft', updated_at: nowIso })
-      .eq('status', 'active')
-      .not('unpublish_at', 'is', null)
-      .lte('unpublish_at', nowIso)
-      .then(() => {})
-      .catch(() => {}),
+    query(
+      `UPDATE products
+       SET status = 'active', updated_at = $1
+       WHERE status = 'draft'
+         AND publish_at IS NOT NULL
+         AND publish_at <= $1
+         AND (unpublish_at IS NULL OR unpublish_at > $1)`,
+      [nowIso]
+    ).catch(() => {}),
+    query(
+      `UPDATE products
+       SET status = 'draft', updated_at = $1
+       WHERE status = 'active'
+         AND unpublish_at IS NOT NULL
+         AND unpublish_at <= $1`,
+      [nowIso]
+    ).catch(() => {}),
   ]);
 }
 
@@ -103,127 +259,133 @@ function escapeLike(value) {
 }
 
 async function validateProductAndVariantUniqueness({ productId = null, product, variants = null }) {
-  // 1. Product slug uniqueness
-  if (product.slug) {
-    let q = supabaseAdmin.from('products').select('id, name').eq('slug', product.slug);
-    if (productId) q = q.neq('id', productId);
-    const { data: existingSlug, error: slugErr } = await q.maybeSingle();
-    if (slugErr) return { status: 500, body: { error: slugErr.message } };
-    if (existingSlug) {
-      return {
-        status: 409,
-        body: {
-          error: `Slug "${product.slug}" is already used by "${existingSlug.name}"`,
-          code: 'DUPLICATE_SLUG',
-          field: 'product.slug',
-          value: product.slug,
-        },
-      };
-    }
-  }
-
-  // 2. Product SKU uniqueness (case-insensitive)
-  if (product.sku) {
-    let q = supabaseAdmin.from('products').select('id, name').ilike('sku', escapeLike(product.sku));
-    if (productId) q = q.neq('id', productId);
-    const { data: existingSku, error: skuErr } = await q.maybeSingle();
-    if (skuErr) return { status: 500, body: { error: skuErr.message } };
-    if (existingSku) {
-      return {
-        status: 409,
-        body: {
-          error: `Product SKU "${product.sku}" is already used by "${existingSku.name}"`,
-          code: 'DUPLICATE_SKU',
-          field: 'product.sku',
-          value: product.sku,
-        },
-      };
-    }
-  }
-
-  // 3. Variant SKU & barcode uniqueness (in-payload + DB, case-insensitive)
-  if (Array.isArray(variants) && variants.length > 0) {
-    const seenSkus = new Set();
-    const seenBarcodes = new Set();
-
-    for (const v of variants) {
-      if (v.sku) {
-        const key = v.sku.toLowerCase();
-        if (seenSkus.has(key)) {
-          return {
-            status: 409,
-            body: {
-              error: `Duplicate variant SKU "${v.sku}" within this product`,
-              code: 'DUPLICATE_SKU',
-              field: 'variant.sku',
-              value: v.sku,
-            },
-          };
-        }
-        seenSkus.add(key);
-
-        let q = supabaseAdmin.from('product_variants').select('id, product_id').ilike('sku', escapeLike(v.sku));
-        if (productId) q = q.neq('product_id', productId);
-        const { data: dbVarSku, error: varSkuErr } = await q.maybeSingle();
-        if (varSkuErr) return { status: 500, body: { error: varSkuErr.message } };
-        if (dbVarSku) {
-          return {
-            status: 409,
-            body: {
-              error: `Variant SKU "${v.sku}" already exists on another product`,
-              code: 'DUPLICATE_SKU',
-              field: 'variant.sku',
-              value: v.sku,
-            },
-          };
-        }
-      }
-
-      if (v.barcode) {
-        const bKey = v.barcode.toLowerCase();
-        if (seenBarcodes.has(bKey)) {
-          return {
-            status: 409,
-            body: {
-              error: `Duplicate variant barcode "${v.barcode}" within this product`,
-              code: 'DUPLICATE_BARCODE',
-              field: 'variant.barcode',
-              value: v.barcode,
-            },
-          };
-        }
-        seenBarcodes.add(bKey);
-
-        let vq = supabaseAdmin
-          .from('product_variants')
-          .select('id, product_id')
-          .ilike('barcode', escapeLike(v.barcode));
-        if (productId) vq = vq.neq('product_id', productId);
-        const [
-          { data: dbVarBarcode, error: varBcErr },
-          { data: dbProdBarcode, error: prodBcErr },
-        ] = await Promise.all([
-          vq.maybeSingle(),
-          supabaseAdmin.from('products').select('id').ilike('barcode', escapeLike(v.barcode)).maybeSingle(),
-        ]);
-        if (varBcErr) return { status: 500, body: { error: varBcErr.message } };
-        if (prodBcErr) return { status: 500, body: { error: prodBcErr.message } };
-        if (dbVarBarcode || dbProdBarcode) {
-          return {
-            status: 409,
-            body: {
-              error: `Barcode "${v.barcode}" is already assigned to another item`,
-              code: 'DUPLICATE_BARCODE',
-              field: 'variant.barcode',
-              value: v.barcode,
-            },
-          };
-        }
+  try {
+    // 1. Product slug uniqueness
+    if (product.slug) {
+      const sql = productId
+        ? 'SELECT id, name FROM products WHERE slug = $1 AND id <> $2 LIMIT 1'
+        : 'SELECT id, name FROM products WHERE slug = $1 LIMIT 1';
+      const params = productId ? [product.slug, productId] : [product.slug];
+      const { rows } = await query(sql, params);
+      const existingSlug = rows[0] || null;
+      if (existingSlug) {
+        return {
+          status: 409,
+          body: {
+            error: `Slug "${product.slug}" is already used by "${existingSlug.name}"`,
+            code: 'DUPLICATE_SLUG',
+            field: 'product.slug',
+            value: product.slug,
+          },
+        };
       }
     }
-  }
 
-  return null;
+    // 2. Product SKU uniqueness (case-insensitive)
+    if (product.sku) {
+      const sql = productId
+        ? 'SELECT id, name FROM products WHERE sku ILIKE $1 AND id <> $2 LIMIT 1'
+        : 'SELECT id, name FROM products WHERE sku ILIKE $1 LIMIT 1';
+      const params = productId ? [escapeLike(product.sku), productId] : [escapeLike(product.sku)];
+      const { rows } = await query(sql, params);
+      const existingSku = rows[0] || null;
+      if (existingSku) {
+        return {
+          status: 409,
+          body: {
+            error: `Product SKU "${product.sku}" is already used by "${existingSku.name}"`,
+            code: 'DUPLICATE_SKU',
+            field: 'product.sku',
+            value: product.sku,
+          },
+        };
+      }
+    }
+
+    // 3. Variant SKU & barcode uniqueness (in-payload + DB, case-insensitive)
+    if (Array.isArray(variants) && variants.length > 0) {
+      const seenSkus = new Set();
+      const seenBarcodes = new Set();
+
+      for (const v of variants) {
+        if (v.sku) {
+          const key = v.sku.toLowerCase();
+          if (seenSkus.has(key)) {
+            return {
+              status: 409,
+              body: {
+                error: `Duplicate variant SKU "${v.sku}" within this product`,
+                code: 'DUPLICATE_SKU',
+                field: 'variant.sku',
+                value: v.sku,
+              },
+            };
+          }
+          seenSkus.add(key);
+
+          const sql = productId
+            ? 'SELECT id, product_id FROM product_variants WHERE sku ILIKE $1 AND product_id <> $2 LIMIT 1'
+            : 'SELECT id, product_id FROM product_variants WHERE sku ILIKE $1 LIMIT 1';
+          const params = productId ? [escapeLike(v.sku), productId] : [escapeLike(v.sku)];
+          const { rows } = await query(sql, params);
+          const dbVarSku = rows[0] || null;
+          if (dbVarSku) {
+            return {
+              status: 409,
+              body: {
+                error: `Variant SKU "${v.sku}" already exists on another product`,
+                code: 'DUPLICATE_SKU',
+                field: 'variant.sku',
+                value: v.sku,
+              },
+            };
+          }
+        }
+
+        if (v.barcode) {
+          const bKey = v.barcode.toLowerCase();
+          if (seenBarcodes.has(bKey)) {
+            return {
+              status: 409,
+              body: {
+                error: `Duplicate variant barcode "${v.barcode}" within this product`,
+                code: 'DUPLICATE_BARCODE',
+                field: 'variant.barcode',
+                value: v.barcode,
+              },
+            };
+          }
+          seenBarcodes.add(bKey);
+
+          const varBcSql = productId
+            ? 'SELECT id, product_id FROM product_variants WHERE barcode ILIKE $1 AND product_id <> $2 LIMIT 1'
+            : 'SELECT id, product_id FROM product_variants WHERE barcode ILIKE $1 LIMIT 1';
+          const varBcParams = productId ? [escapeLike(v.barcode), productId] : [escapeLike(v.barcode)];
+
+          const [varBcRes, prodBcRes] = await Promise.all([
+            query(varBcSql, varBcParams),
+            query('SELECT id FROM products WHERE barcode ILIKE $1 LIMIT 1', [escapeLike(v.barcode)]),
+          ]);
+
+          if (varBcRes.rows[0] || prodBcRes.rows[0]) {
+            return {
+              status: 409,
+              body: {
+                error: `Barcode "${v.barcode}" is already assigned to another item`,
+                code: 'DUPLICATE_BARCODE',
+                field: 'variant.barcode',
+                value: v.barcode,
+              },
+            };
+          }
+        }
+      }
+    }
+
+    return null;
+  } catch (err) {
+    return { status: 500, body: { error: err.message } };
+  }
 }
 
 function validatePublishReadiness(effectiveProduct, effectiveVariants) {
@@ -258,114 +420,116 @@ function validatePublishReadiness(effectiveProduct, effectiveVariants) {
 // Barcode scan-to-lookup — declared before `/:id` so `/barcode/ELR...` doesn't get swallowed.
 // Supports both product-level barcodes and variant-level barcodes.
 router.get('/barcode/:code', requireAuth, requirePermission('products.view'), async (req, res) => {
-  const code = String(req.params.code || '').trim();
-  const { data: prodMatch, error: prodErr } = await supabaseAdmin
-    .from('products')
-    .select(PRODUCT_SELECT)
-    .eq('barcode', code)
-    .maybeSingle();
-
-  if (prodErr) return res.status(500).json({ error: prodErr.message });
-  if (prodMatch) {
-    return res.json({ product: prodMatch, matched_variant: null });
-  }
-
-  const { data: variantMatch, error: varErr } = await supabaseAdmin
-    .from('product_variants')
-    .select('*, product_id')
-    .eq('barcode', code)
-    .maybeSingle();
-
-  if (varErr) return res.status(500).json({ error: varErr.message });
-  if (variantMatch?.product_id) {
-    const { data: parentProduct, error: parentErr } = await supabaseAdmin
-      .from('products')
-      .select(PRODUCT_SELECT)
-      .eq('id', variantMatch.product_id)
-      .maybeSingle();
-
-    if (parentErr) return res.status(500).json({ error: parentErr.message });
-    if (parentProduct) {
-      return res.json({ product: parentProduct, matched_variant: variantMatch });
+  try {
+    const code = String(req.params.code || '').trim();
+    const { rows: prodRows } = await query(
+      `${PRODUCT_WITH_RELATIONS_SELECT} WHERE p.barcode = $1 LIMIT 1`,
+      [code]
+    );
+    const prodMatch = prodRows[0] || null;
+    if (prodMatch) {
+      return res.json({ product: prodMatch, matched_variant: null });
     }
-  }
 
-  return res.status(404).json({ error: 'No product or variant matches that barcode' });
+    const { rows: varRows } = await query(
+      'SELECT * FROM product_variants WHERE barcode = $1 LIMIT 1',
+      [code]
+    );
+    const variantMatch = varRows[0] || null;
+    if (variantMatch?.product_id) {
+      const { rows: parentRows } = await query(
+        `${PRODUCT_WITH_RELATIONS_SELECT} WHERE p.id = $1 LIMIT 1`,
+        [variantMatch.product_id]
+      );
+      const parentProduct = parentRows[0] || null;
+      if (parentProduct) {
+        return res.json({ product: parentProduct, matched_variant: variantMatch });
+      }
+    }
+
+    return res.status(404).json({ error: 'No product or variant matches that barcode' });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 // Duplicate Product & SKU Audit — declared before `/:id`.
 router.get('/duplicates', requireAuth, requirePermission('products.view'), async (req, res) => {
-  const [{ data: products, error: prodErr }, { data: variants, error: varErr }, { data: orderItems }] =
-    await Promise.all([
-      supabaseAdmin
-        .from('products')
-        .select('id, name, slug, sku, status, base_price, image_url, created_at')
-        .neq('status', 'archived')
-        .order('created_at', { ascending: true }),
-      supabaseAdmin.from('product_variants').select('id, product_id, sku'),
-      supabaseAdmin.from('order_items').select('variant_id'),
+  try {
+    const [prodRes, varRes, orderItemsRes] = await Promise.all([
+      query(
+        `SELECT id, name, slug, sku, status, base_price, image_url, created_at
+         FROM products
+         WHERE status IS DISTINCT FROM 'archived'
+         ORDER BY created_at ASC`
+      ),
+      query('SELECT id, product_id, sku FROM product_variants'),
+      query('SELECT variant_id FROM order_items').catch(() => ({ rows: [] })),
     ]);
 
-  if (prodErr) return res.status(500).json({ error: prodErr.message });
-  if (varErr) return res.status(500).json({ error: varErr.message });
+    const products = prodRes.rows;
+    const variants = varRes.rows;
+    const orderItems = orderItemsRes.rows;
 
-  const variantCountByProduct = new Map();
-  const productByVariant = new Map();
-  for (const v of variants || []) {
-    variantCountByProduct.set(v.product_id, (variantCountByProduct.get(v.product_id) || 0) + 1);
-    productByVariant.set(v.id, v.product_id);
-  }
-
-  const orderCountByProduct = new Map();
-  for (const oi of orderItems || []) {
-    const pid = oi.variant_id ? productByVariant.get(oi.variant_id) : null;
-    if (pid) orderCountByProduct.set(pid, (orderCountByProduct.get(pid) || 0) + 1);
-  }
-
-  const enrich = (p) => ({
-    ...p,
-    variant_count: variantCountByProduct.get(p.id) || 0,
-    order_item_count: orderCountByProduct.get(p.id) || 0,
-  });
-
-  const byName = new Map();
-  const bySku = new Map();
-
-  for (const p of products || []) {
-    const nameKey = (p.name || '').trim().toLowerCase();
-    if (nameKey) {
-      const list = byName.get(nameKey) || [];
-      list.push(enrich(p));
-      byName.set(nameKey, list);
+    const variantCountByProduct = new Map();
+    const productByVariant = new Map();
+    for (const v of variants || []) {
+      variantCountByProduct.set(v.product_id, (variantCountByProduct.get(v.product_id) || 0) + 1);
+      productByVariant.set(v.id, v.product_id);
     }
-    const skuKey = (p.sku || '').trim().toLowerCase();
-    if (skuKey) {
-      const list = bySku.get(skuKey) || [];
-      list.push(enrich(p));
-      bySku.set(skuKey, list);
+
+    const orderCountByProduct = new Map();
+    for (const oi of orderItems || []) {
+      const pid = oi.variant_id ? productByVariant.get(oi.variant_id) : null;
+      if (pid) orderCountByProduct.set(pid, (orderCountByProduct.get(pid) || 0) + 1);
     }
-  }
 
-  const groups = [];
-  for (const [key, list] of byName.entries()) {
-    if (list.length > 1) groups.push({ reason: 'duplicate_name', key, products: list });
-  }
-  for (const [key, list] of bySku.entries()) {
-    if (list.length > 1) groups.push({ reason: 'duplicate_sku', key, products: list });
-  }
+    const enrich = (p) => ({
+      ...p,
+      variant_count: variantCountByProduct.get(p.id) || 0,
+      order_item_count: orderCountByProduct.get(p.id) || 0,
+    });
 
-  res.json({ groups });
+    const byName = new Map();
+    const bySku = new Map();
+
+    for (const p of products || []) {
+      const nameKey = (p.name || '').trim().toLowerCase();
+      if (nameKey) {
+        const list = byName.get(nameKey) || [];
+        list.push(enrich(p));
+        byName.set(nameKey, list);
+      }
+      const skuKey = (p.sku || '').trim().toLowerCase();
+      if (skuKey) {
+        const list = bySku.get(skuKey) || [];
+        list.push(enrich(p));
+        bySku.set(skuKey, list);
+      }
+    }
+
+    const groups = [];
+    for (const [key, list] of byName.entries()) {
+      if (list.length > 1) groups.push({ reason: 'duplicate_name', key, products: list });
+    }
+    for (const [key, list] of bySku.entries()) {
+      if (list.length > 1) groups.push({ reason: 'duplicate_sku', key, products: list });
+    }
+
+    res.json({ groups });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 router.get('/', requireAuth, requirePermission('products.view'), async (req, res) => {
-  await applyScheduledPublishing();
-  const { data, error } = await supabaseAdmin
-    .from('products')
-    .select(PRODUCT_SELECT)
-    .order('created_at', { ascending: false });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ products: data });
+  try {
+    await applyScheduledPublishing();
+    const { rows } = await query(`${PRODUCT_WITH_RELATIONS_SELECT} ORDER BY p.created_at DESC`);
+    res.json({ products: rows });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 router.post('/bulk-action', requireAuth, requirePermission('products.edit'), async (req, res) => {
@@ -378,13 +542,12 @@ router.post('/bulk-action', requireAuth, requirePermission('products.edit'), asy
   }
 
   if (action === 'category' && categoryId) {
-    const { data: cat, error: catErr } = await supabaseAdmin
-      .from('categories')
-      .select('id')
-      .eq('id', categoryId)
-      .maybeSingle();
-    if (catErr) return res.status(500).json({ error: catErr.message });
-    if (!cat) return res.status(400).json({ error: 'Selected category not found' });
+    try {
+      const { rows } = await query('SELECT id FROM categories WHERE id = $1 LIMIT 1', [categoryId]);
+      if (!rows[0]) return res.status(400).json({ error: 'Selected category not found' });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
   }
 
   const trimmedTag = typeof tag === 'string' ? tag.trim() : '';
@@ -394,14 +557,17 @@ router.post('/bulk-action', requireAuth, requirePermission('products.edit'), asy
 
   const results = [];
   for (const id of productIds) {
-    const { data: p, error: fetchErr } = await supabaseAdmin
-      .from('products')
-      .select('*, product_variants(*)')
-      .eq('id', id)
-      .maybeSingle();
+    let p = null;
+    try {
+      const { rows } = await query(`${PRODUCT_WITH_VARIANTS_SELECT} WHERE p.id = $1 LIMIT 1`, [id]);
+      p = rows[0] || null;
+    } catch (fetchErr) {
+      results.push({ id, name: String(id), ok: false, error: fetchErr.message || 'Product not found' });
+      continue;
+    }
 
-    if (fetchErr || !p) {
-      results.push({ id, name: String(id), ok: false, error: fetchErr?.message || 'Product not found' });
+    if (!p) {
+      results.push({ id, name: String(id), ok: false, error: 'Product not found' });
       continue;
     }
 
@@ -411,11 +577,12 @@ router.post('/bulk-action', requireAuth, requirePermission('products.edit'), asy
         results.push({ id, name: p.name, ok: false, error: invalid.body.error });
         continue;
       }
-      const { error: updErr } = await supabaseAdmin
-        .from('products')
-        .update({ status: 'active', archived_at: null, updated_at: new Date().toISOString() })
-        .eq('id', id);
-      if (updErr) {
+      try {
+        await query(
+          `UPDATE products SET status = 'active', archived_at = NULL, updated_at = $1 WHERE id = $2`,
+          [new Date().toISOString(), id]
+        );
+      } catch (updErr) {
         results.push({ id, name: p.name, ok: false, error: updErr.message });
         continue;
       }
@@ -428,15 +595,13 @@ router.post('/bulk-action', requireAuth, requirePermission('products.edit'), asy
       });
       results.push({ id, name: p.name, ok: true, message: 'Published' });
     } else if (action === 'archive') {
-      const { error: updErr } = await supabaseAdmin
-        .from('products')
-        .update({
-          status: 'archived',
-          archived_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', id);
-      if (updErr) {
+      try {
+        const nowIso = new Date().toISOString();
+        await query(
+          `UPDATE products SET status = 'archived', archived_at = $1, updated_at = $1 WHERE id = $2`,
+          [nowIso, id]
+        );
+      } catch (updErr) {
         results.push({ id, name: p.name, ok: false, error: updErr.message });
         continue;
       }
@@ -449,11 +614,12 @@ router.post('/bulk-action', requireAuth, requirePermission('products.edit'), asy
       });
       results.push({ id, name: p.name, ok: true, message: 'Archived' });
     } else if (action === 'category') {
-      const { error: updErr } = await supabaseAdmin
-        .from('products')
-        .update({ category_id: categoryId || null, updated_at: new Date().toISOString() })
-        .eq('id', id);
-      if (updErr) {
+      try {
+        await query(
+          'UPDATE products SET category_id = $1, updated_at = $2 WHERE id = $3',
+          [categoryId || null, new Date().toISOString(), id]
+        );
+      } catch (updErr) {
         results.push({ id, name: p.name, ok: false, error: updErr.message });
         continue;
       }
@@ -468,11 +634,12 @@ router.post('/bulk-action', requireAuth, requirePermission('products.edit'), asy
     } else if (action === 'add_tag') {
       const existingTags = Array.isArray(p.tags) ? p.tags : [];
       const nextTags = existingTags.includes(trimmedTag) ? existingTags : [...existingTags, trimmedTag];
-      const { error: updErr } = await supabaseAdmin
-        .from('products')
-        .update({ tags: nextTags, updated_at: new Date().toISOString() })
-        .eq('id', id);
-      if (updErr) {
+      try {
+        await query(
+          'UPDATE products SET tags = $1, updated_at = $2 WHERE id = $3',
+          [nextTags, new Date().toISOString(), id]
+        );
+      } catch (updErr) {
         results.push({ id, name: p.name, ok: false, error: updErr.message });
         continue;
       }
@@ -498,15 +665,20 @@ router.post('/import-csv', requireAuth, requirePermission('products.edit'), asyn
     return res.status(400).json({ error: 'rows array is required' });
   }
 
-  const [{ data: categories, error: catErr }, { data: existingProducts, error: pErr }, { data: existingVariants, error: vErr }] =
-    await Promise.all([
-      supabaseAdmin.from('categories').select('id, name'),
-      supabaseAdmin.from('products').select('id, slug, sku'),
-      supabaseAdmin.from('product_variants').select('id, sku'),
+  let categories;
+  let existingProducts;
+  let existingVariants;
+  try {
+    const [catRes, pRes, vRes] = await Promise.all([
+      query('SELECT id, name FROM categories'),
+      query('SELECT id, slug, sku FROM products'),
+      query('SELECT id, sku FROM product_variants'),
     ]);
-
-  if (catErr || pErr || vErr) {
-    return res.status(500).json({ error: (catErr || pErr || vErr).message });
+    categories = catRes.rows;
+    existingProducts = pRes.rows;
+    existingVariants = vRes.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 
   const categoryByName = new Map((categories || []).map((c) => [String(c.name).trim().toLowerCase(), c]));
@@ -626,38 +798,42 @@ router.post('/import-csv', requireAuth, requirePermission('products.edit'), asyn
       description: first.description ? String(first.description).trim() : null,
     };
 
-    const { data: created, error: createErr } = await supabaseAdmin
-      .from('products')
-      .insert(productPayload)
-      .select()
-      .single();
-    if (createErr) return res.status(400).json({ error: createErr.message });
-
-    const variantRows = [];
+    const variantInputs = [];
     const initialStocks = [];
     for (const vr of groupRows) {
       const vBarcode = await generateUniqueVariantBarcode();
       const qty = Math.max(0, Number(vr.stock_quantity ?? 0));
       initialStocks.push(qty);
-      variantRows.push({
-        product_id: created.id,
+      variantInputs.push({
         sku: String(vr.variant_sku || vr.sku).trim(),
         barcode: vBarcode,
         size: vr.size ? String(vr.size).trim() : '',
         cup_size: vr.cup_size ? String(vr.cup_size).trim() : '',
         color: vr.color ? String(vr.color).trim() : '',
-        price: vr.variant_price !== undefined && vr.variant_price !== '' ? Number(vr.variant_price) : productPayload.base_price,
+        price:
+          vr.variant_price !== undefined && vr.variant_price !== ''
+            ? Number(vr.variant_price)
+            : productPayload.base_price,
         stock_quantity: 0,
       });
     }
 
-    const { data: insertedVars, error: vInsErr } = await supabaseAdmin
-      .from('product_variants')
-      .insert(variantRows)
-      .select();
-    if (vInsErr) {
-      await supabaseAdmin.from('products').delete().eq('id', created.id);
-      return res.status(400).json({ error: vInsErr.message });
+    let created;
+    let insertedVars;
+    try {
+      const txResult = await withTransaction(async (client) => {
+        const exec = (sql, params) => client.query(sql, params);
+        const { sql: prodSql, params: prodParams } = buildProductInsert(productPayload);
+        const { rows: prodRows } = await exec(prodSql, prodParams);
+        const createdProd = prodRows[0];
+        const variantRows = variantInputs.map((v) => ({ ...v, product_id: createdProd.id }));
+        const vars = await insertProductVariants(exec, variantRows);
+        return { created: createdProd, insertedVars: vars };
+      });
+      created = txResult.created;
+      insertedVars = txResult.insertedVars;
+    } catch (createErr) {
+      return res.status(400).json({ error: createErr.message });
     }
 
     for (let i = 0; i < (insertedVars || []).length; i += 1) {
@@ -678,7 +854,7 @@ router.post('/import-csv', requireAuth, requirePermission('products.edit'), asyn
       action: 'csv_import_product',
       entityType: 'product',
       entityId: created.id,
-      details: { slug: created.slug, variants: variantRows.length },
+      details: { slug: created.slug, variants: variantInputs.length },
     });
     createdProducts.push(created);
   }
@@ -692,36 +868,43 @@ router.post('/import-csv', requireAuth, requirePermission('products.edit'), asyn
 });
 
 router.get('/:id/history', requireAuth, requirePermission('products.view'), async (req, res) => {
-  const [{ data: auditRows, error: auditErr }, { data: variantRows, error: varErr }] = await Promise.all([
-    supabaseAdmin
-      .from('audit_logs')
-      .select('*')
-      .eq('entity_type', 'product')
-      .eq('entity_id', req.params.id)
-      .order('created_at', { ascending: false })
-      .limit(100),
-    supabaseAdmin.from('product_variants').select('id, sku, size, color').eq('product_id', req.params.id),
-  ]);
-
-  if (auditErr) return res.status(500).json({ error: auditErr.message });
-  if (varErr) return res.status(500).json({ error: varErr.message });
+  let auditRows;
+  let variantRows;
+  try {
+    const [auditRes, varRes] = await Promise.all([
+      query(
+        `SELECT * FROM audit_logs
+         WHERE entity_type = 'product' AND entity_id = $1
+         ORDER BY created_at DESC
+         LIMIT 100`,
+        [req.params.id]
+      ),
+      query('SELECT id, sku, size, color FROM product_variants WHERE product_id = $1', [req.params.id]),
+    ]);
+    auditRows = auditRes.rows;
+    variantRows = varRes.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
   const variantById = new Map((variantRows || []).map((v) => [v.id, v]));
   const variantIds = Array.from(variantById.keys());
   let stockEvents = [];
 
   if (variantIds.length > 0) {
-    const [{ data: adjRows }, { data: usersData }] = await Promise.all([
-      supabaseAdmin
-        .from('inventory_adjustments')
-        .select('*')
-        .in('variant_id', variantIds)
-        .order('created_at', { ascending: false })
-        .limit(100),
+    const [adjRes, { data: usersData }] = await Promise.all([
+      query(
+        `SELECT * FROM inventory_adjustments
+         WHERE variant_id = ANY($1::uuid[])
+         ORDER BY created_at DESC
+         LIMIT 100`,
+        [variantIds]
+      ).catch(() => ({ rows: [] })),
       supabaseAdmin.auth.admin.listUsers().catch(() => ({ data: { users: [] } })),
     ]);
+    const adjRows = adjRes.rows || [];
     const emailById = new Map((usersData?.users || []).map((u) => [u.id, u.email]));
-    stockEvents = (adjRows || []).map((a) => {
+    stockEvents = adjRows.map((a) => {
       const v = variantById.get(a.variant_id);
       return {
         id: `stock-${a.id}`,
@@ -773,14 +956,13 @@ router.post('/check-sku', requireAuth, requirePermission('products.view'), async
 });
 
 router.get('/:id', requireAuth, requirePermission('products.view'), async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('products')
-    .select(PRODUCT_SELECT)
-    .eq('id', req.params.id)
-    .single();
-
-  if (error) return res.status(404).json({ error: error.message });
-  res.json({ product: data });
+  try {
+    const { rows } = await query(`${PRODUCT_WITH_RELATIONS_SELECT} WHERE p.id = $1 LIMIT 1`, [req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Product not found' });
+    res.json({ product: rows[0] });
+  } catch (err) {
+    return res.status(404).json({ error: err.message });
+  }
 });
 
 router.post('/', requireAuth, requirePermission('products.edit'), async (req, res) => {
@@ -810,8 +992,12 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
     if (primary && primary.url) product.image_url = primary.url;
   }
 
-  const { data: created, error } = await supabaseAdmin.from('products').insert(product).select().single();
-  if (error) {
+  let created;
+  try {
+    const { sql, params } = buildProductInsert(product);
+    const { rows } = await query(sql, params);
+    created = rows[0];
+  } catch (error) {
     if (error.code === '23505') {
       return res.status(409).json({ error: error.message, code: 'DUPLICATE_SKU' });
     }
@@ -819,7 +1005,7 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
   }
 
   async function rollbackCreated() {
-    await supabaseAdmin.from('products').delete().eq('id', created.id);
+    await query('DELETE FROM products WHERE id = $1', [created.id]).catch(() => {});
   }
 
   if (normalizedVariants.length > 0) {
@@ -833,11 +1019,10 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
       initialStocks.push(targetStock);
     }
 
-    const { data: insertedVariants, error: variantError } = await supabaseAdmin
-      .from('product_variants')
-      .insert(rows)
-      .select();
-    if (variantError) {
+    let insertedVariants;
+    try {
+      insertedVariants = await insertProductVariants(query, rows);
+    } catch (variantError) {
       await rollbackCreated();
       if (variantError.code === '23505') {
         return res.status(409).json({ error: variantError.message, code: 'DUPLICATE_SKU' });
@@ -869,9 +1054,9 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
   }
 
   if (Array.isArray(images) && images.length > 0) {
-    const rows = images.map((img) => ({ ...img, product_id: created.id }));
-    const { error: imageError } = await supabaseAdmin.from('product_images').insert(rows);
-    if (imageError) {
+    try {
+      await insertProductImages(query, created.id, images);
+    } catch (imageError) {
       await rollbackCreated();
       return res.status(400).json({ error: imageError.message });
     }
@@ -892,13 +1077,15 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
   const { variants, images, barcode: _ignoredBarcode, clear_images: clearImages } = req.body;
   const product = pickAllowedProductFields(req.body);
 
-  const { data: before, error: beforeErr } = await supabaseAdmin
-    .from('products')
-    .select('*, product_variants(*)')
-    .eq('id', req.params.id)
-    .single();
+  let before;
+  try {
+    const { rows } = await query(`${PRODUCT_WITH_VARIANTS_SELECT} WHERE p.id = $1 LIMIT 1`, [req.params.id]);
+    before = rows[0] || null;
+  } catch {
+    return res.status(404).json({ error: 'Product not found' });
+  }
 
-  if (beforeErr || !before) {
+  if (!before) {
     return res.status(404).json({ error: 'Product not found' });
   }
 
@@ -925,10 +1112,11 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
   let replaceImages = Array.isArray(images);
 
   if (replaceImages && images.length === 0 && clearImages !== true) {
-    const { count } = await supabaseAdmin
-      .from('product_images')
-      .select('id', { count: 'exact', head: true })
-      .eq('product_id', req.params.id);
+    const { rows: countRows } = await query(
+      'SELECT COUNT(*)::int AS count FROM product_images WHERE product_id = $1',
+      [req.params.id]
+    );
+    const count = countRows[0]?.count ?? 0;
 
     if (count > 0) {
       console.warn(
@@ -945,14 +1133,15 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
     if (primary && primary.url) product.image_url = primary.url;
   }
 
-  const { data: updated, error } = await supabaseAdmin
-    .from('products')
-    .update({ ...product, updated_at: new Date().toISOString() })
-    .eq('id', req.params.id)
-    .select()
-    .single();
-
-  if (error) {
+  let updated;
+  try {
+    const { sql, params } = buildProductUpdate(
+      { ...product, updated_at: new Date().toISOString() },
+      req.params.id
+    );
+    const { rows } = await query(sql, params);
+    updated = rows[0];
+  } catch (error) {
     if (error.code === '23505') {
       return res.status(409).json({ error: error.message, code: 'DUPLICATE_SKU' });
     }
@@ -1011,7 +1200,7 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
       if (existing) {
         const { id: _ignoredId, stock_quantity: submittedStock, ...rest } = v;
         if (!rest.barcode) rest.barcode = existing.barcode || (await generateUniqueVariantBarcode());
-        // Preserve stock_quantity on upsert — route any stock change through adjustStock()
+        // Preserve stock_quantity on update — route any stock change through adjustStock()
         toUpdate.push({
           ...rest,
           id: existing.id,
@@ -1036,36 +1225,63 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
 
     const idsToDelete = existingVariants.filter((v) => !matchedIds.has(v.id)).map((v) => v.id);
 
-    if (idsToDelete.length > 0) {
-      const { error: delVarErr } = await supabaseAdmin.from('product_variants').delete().in('id', idsToDelete);
-      if (delVarErr) return res.status(400).json({ error: delVarErr.message });
-    }
-    if (toUpdate.length > 0) {
-      const { error: updateError } = await supabaseAdmin.from('product_variants').upsert(toUpdate);
-      if (updateError) {
-        if (updateError.code === '23505') {
-          return res.status(409).json({ error: updateError.message, code: 'DUPLICATE_SKU' });
+    try {
+      const insertedRows = await withTransaction(async (client) => {
+        const exec = (sql, params) => client.query(sql, params);
+        if (idsToDelete.length > 0) {
+          await exec('DELETE FROM product_variants WHERE id = ANY($1::uuid[])', [idsToDelete]);
         }
-        return res.status(400).json({ error: updateError.message });
-      }
-    }
-    if (toInsert.length > 0) {
-      const { data: insertedRows, error: insertError } = await supabaseAdmin
-        .from('product_variants')
-        .insert(toInsert.map((item) => item.row))
-        .select();
-      if (insertError) {
-        if (insertError.code === '23505') {
-          return res.status(409).json({ error: insertError.message, code: 'DUPLICATE_SKU' });
+        for (const u of toUpdate) {
+          await exec(
+            `UPDATE product_variants
+             SET size = $1,
+                 cup_size = $2,
+                 color = $3,
+                 sku = $4,
+                 barcode = $5,
+                 price = $6,
+                 compare_at_price = $7,
+                 pack_size = $8,
+                 is_active = $9,
+                 stock_quantity = $10,
+                 updated_at = $11
+             WHERE id = $12`,
+            [
+              u.size,
+              u.cup_size,
+              u.color,
+              u.sku,
+              u.barcode,
+              u.price,
+              u.compare_at_price,
+              u.pack_size,
+              u.is_active,
+              u.stock_quantity,
+              u.updated_at,
+              u.id,
+            ]
+          );
         }
-        return res.status(400).json({ error: insertError.message });
-      }
+        if (toInsert.length > 0) {
+          return await insertProductVariants(
+            exec,
+            toInsert.map((item) => item.row)
+          );
+        }
+        return [];
+      });
+
       for (let i = 0; i < (insertedRows || []).length; i++) {
         const qty = toInsert[i].initialStock;
         if (qty > 0) {
           stockDeltas.push({ variantId: insertedRows[i].id, delta: qty, note: 'Initial stock on new variant' });
         }
       }
+    } catch (varErr) {
+      if (varErr.code === '23505') {
+        return res.status(409).json({ error: varErr.message, code: 'DUPLICATE_SKU' });
+      }
+      return res.status(400).json({ error: varErr.message });
     }
 
     // Apply stock edits via atomic inventory ledger so ledger sums always match stock_quantity
@@ -1086,13 +1302,16 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
   }
 
   if (replaceImages) {
-    const { error: deleteError } = await supabaseAdmin.from('product_images').delete().eq('product_id', req.params.id);
-    if (deleteError) return res.status(400).json({ error: deleteError.message });
-
-    if (images.length > 0) {
-      const rows = images.map((img) => ({ ...img, product_id: req.params.id }));
-      const { error: insertImageError } = await supabaseAdmin.from('product_images').insert(rows);
-      if (insertImageError) return res.status(400).json({ error: insertImageError.message });
+    try {
+      await withTransaction(async (client) => {
+        const exec = (sql, params) => client.query(sql, params);
+        await exec('DELETE FROM product_images WHERE product_id = $1', [req.params.id]);
+        if (images.length > 0) {
+          await insertProductImages(exec, req.params.id, images);
+        }
+      });
+    } catch (imgErr) {
+      return res.status(400).json({ error: imgErr.message });
     }
   }
 
@@ -1144,23 +1363,32 @@ router.post('/:id/archive', requireAuth, requirePermission('products.edit'), asy
   }
 
   if (mergedIntoId) {
-    const { data: canonical } = await supabaseAdmin.from('products').select('id').eq('id', mergedIntoId).maybeSingle();
-    if (!canonical) return res.status(404).json({ error: 'Canonical target product not found' });
+    try {
+      const { rows } = await query('SELECT id FROM products WHERE id = $1 LIMIT 1', [mergedIntoId]);
+      if (!rows[0]) return res.status(404).json({ error: 'Canonical target product not found' });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
   }
 
-  const { data: archived, error } = await supabaseAdmin
-    .from('products')
-    .update({
-      status: 'archived',
-      archived_at: new Date().toISOString(),
-      merged_into_product_id: mergedIntoId,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', targetId)
-    .select()
-    .single();
-
-  if (error) return res.status(400).json({ error: error.message });
+  let archived;
+  try {
+    const nowIso = new Date().toISOString();
+    const { rows } = await query(
+      `UPDATE products
+       SET status = 'archived',
+           archived_at = $1,
+           merged_into_product_id = $2,
+           updated_at = $1
+       WHERE id = $3
+       RETURNING *`,
+      [nowIso, mergedIntoId, targetId]
+    );
+    archived = rows[0];
+    if (!archived) return res.status(404).json({ error: 'Product not found' });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,
@@ -1175,13 +1403,11 @@ router.post('/:id/archive', requireAuth, requirePermission('products.edit'), asy
 
 async function allocateUniqueSlug(baseSlug) {
   const normalizedBase = String(baseSlug || 'product').trim() || 'product';
-  const { data, error } = await supabaseAdmin
-    .from('products')
-    .select('slug')
-    .ilike('slug', `${escapeLike(normalizedBase)}%`);
-  if (error) throw new Error(error.message);
+  const { rows } = await query('SELECT slug FROM products WHERE slug ILIKE $1', [
+    `${escapeLike(normalizedBase)}%`,
+  ]);
 
-  const taken = new Set((data || []).map((r) => String(r.slug || '').trim().toLowerCase()));
+  const taken = new Set((rows || []).map((r) => String(r.slug || '').trim().toLowerCase()));
   if (!taken.has(normalizedBase.toLowerCase())) return normalizedBase;
   let counter = 2;
   while (taken.has(`${normalizedBase}-${counter}`.toLowerCase())) counter += 1;
@@ -1192,17 +1418,16 @@ async function allocateUniqueSku(baseSku, sessionTaken) {
   const normalizedBase = String(baseSku || '').trim();
   if (!normalizedBase) return null;
 
-  const [{ data: pRows, error: pErr }, { data: vRows, error: vErr }] = await Promise.all([
-    supabaseAdmin.from('products').select('sku').ilike('sku', `${escapeLike(normalizedBase)}%`),
-    supabaseAdmin.from('product_variants').select('sku').ilike('sku', `${escapeLike(normalizedBase)}%`),
+  const pattern = `${escapeLike(normalizedBase)}%`;
+  const [pRes, vRes] = await Promise.all([
+    query('SELECT sku FROM products WHERE sku ILIKE $1', [pattern]),
+    query('SELECT sku FROM product_variants WHERE sku ILIKE $1', [pattern]),
   ]);
-  if (pErr) throw new Error(pErr.message);
-  if (vErr) throw new Error(vErr.message);
 
-  for (const r of pRows || []) {
+  for (const r of pRes.rows || []) {
     if (r.sku) sessionTaken.add(String(r.sku).trim().toLowerCase());
   }
-  for (const r of vRows || []) {
+  for (const r of vRes.rows || []) {
     if (r.sku) sessionTaken.add(String(r.sku).trim().toLowerCase());
   }
 
@@ -1217,14 +1442,12 @@ async function allocateUniqueSku(baseSku, sessionTaken) {
 }
 
 router.post('/:id/duplicate', requireAuth, requirePermission('products.edit'), async (req, res) => {
-  const { data: source, error: sourceErr } = await supabaseAdmin
-    .from('products')
-    .select(PRODUCT_SELECT)
-    .eq('id', req.params.id)
-    .single();
-
-  if (sourceErr) {
-    if (sourceErr.code === 'PGRST116') return res.status(404).json({ error: 'Product not found' });
+  let source;
+  try {
+    const { rows } = await query(`${PRODUCT_WITH_RELATIONS_SELECT} WHERE p.id = $1 LIMIT 1`, [req.params.id]);
+    source = rows[0] || null;
+  } catch (sourceErr) {
+    if (sourceErr.code === '22P02') return res.status(404).json({ error: 'Product not found' });
     return res.status(500).json({ error: sourceErr.message });
   }
   if (!source) return res.status(404).json({ error: 'Product not found' });
@@ -1281,47 +1504,41 @@ router.post('/:id/duplicate', requireAuth, requirePermission('products.edit'), a
     return res.status(uniquenessConflict.status).json(uniquenessConflict.body);
   }
 
-  const { data: created, error: createError } = await supabaseAdmin
-    .from('products')
-    .insert(draftProduct)
-    .select()
-    .single();
+  let created;
+  try {
+    created = await withTransaction(async (client) => {
+      const exec = (sql, params) => client.query(sql, params);
+      const { sql, params } = buildProductInsert(draftProduct);
+      const { rows } = await exec(sql, params);
+      const createdProd = rows[0];
 
-  if (createError) return res.status(400).json({ error: createError.message });
+      if (draftVariants.length > 0) {
+        const variantRows = draftVariants.map((v) => ({ ...v, product_id: createdProd.id }));
+        await insertProductVariants(exec, variantRows);
+      }
 
-  const rollbackCreated = async () => {
-    await supabaseAdmin.from('product_images').delete().eq('product_id', created.id);
-    await supabaseAdmin.from('product_variants').delete().eq('product_id', created.id);
-    await supabaseAdmin.from('products').delete().eq('id', created.id);
-  };
+      const sourceImages = Array.isArray(source.product_images) ? source.product_images : [];
+      if (sourceImages.length > 0) {
+        const imageRows = sourceImages.map((img) => {
+          const { id: _id, product_id: _pid, created_at: _ca, ...rest } = img;
+          return rest;
+        });
+        await insertProductImages(exec, createdProd.id, imageRows);
+      }
 
-  if (draftVariants.length > 0) {
-    const variantRows = draftVariants.map((v) => ({ ...v, product_id: created.id }));
-    const { error: variantError } = await supabaseAdmin.from('product_variants').insert(variantRows);
-    if (variantError) {
-      await rollbackCreated();
-      return res.status(400).json({ error: variantError.message });
-    }
-  }
-
-  const sourceImages = Array.isArray(source.product_images) ? source.product_images : [];
-  if (sourceImages.length > 0) {
-    const imageRows = sourceImages.map((img) => {
-      const { id: _id, product_id: _pid, created_at: _ca, ...rest } = img;
-      return { ...rest, product_id: created.id };
+      return createdProd;
     });
-    const { error: imageError } = await supabaseAdmin.from('product_images').insert(imageRows);
-    if (imageError) {
-      await rollbackCreated();
-      return res.status(400).json({ error: imageError.message });
-    }
+  } catch (createError) {
+    return res.status(400).json({ error: createError.message });
   }
 
-  const { data: fullCreated } = await supabaseAdmin
-    .from('products')
-    .select(PRODUCT_SELECT)
-    .eq('id', created.id)
-    .maybeSingle();
+  let fullCreated = null;
+  try {
+    const { rows } = await query(`${PRODUCT_WITH_RELATIONS_SELECT} WHERE p.id = $1 LIMIT 1`, [created.id]);
+    fullCreated = rows[0] || null;
+  } catch {
+    fullCreated = null;
+  }
 
   logAudit({
     actorEmail: req.user.email,
@@ -1340,10 +1557,19 @@ router.post('/:id/duplicate', requireAuth, requirePermission('products.edit'), a
 });
 
 router.delete('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
-  const { data: deleted } = await supabaseAdmin.from('products').select('name').eq('id', req.params.id).single();
+  let deleted = null;
+  try {
+    const { rows } = await query('SELECT name FROM products WHERE id = $1 LIMIT 1', [req.params.id]);
+    deleted = rows[0] || null;
+  } catch {
+    deleted = null;
+  }
 
-  const { error } = await supabaseAdmin.from('products').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message });
+  try {
+    await query('DELETE FROM products WHERE id = $1', [req.params.id]);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireCustomer } from './customer.js';
 import { requirePermission } from '../lib/inventoryLedger.js';
@@ -29,24 +29,39 @@ export async function getGuestWishlist(req, res) {
   const visitorId = req.query.visitor_id ? String(req.query.visitor_id).trim() : null;
   if (!visitorId) return res.json({ wishlist: [] });
 
-  const { data, error } = await supabaseAdmin
-    .from('customer_wishlist')
-    .select(
-      'created_at, variant_id, products:product_id(id, name, slug, image_url, base_price, compare_at_price, status), variant:variant_id(id, size, cup_size, color)'
-    )
-    .is('customer_id', null)
-    .eq('visitor_id', visitorId)
-    .order('created_at', { ascending: false });
+  let rows;
+  try {
+    const result = await query(
+      `SELECT cw.created_at, cw.variant_id,
+              p.id AS product_id, p.name AS product_name, p.slug AS product_slug,
+              p.image_url AS product_image_url, p.base_price AS product_base_price,
+              p.compare_at_price AS product_compare_at_price, p.status AS product_status,
+              pv.id AS v_id, pv.size AS v_size, pv.cup_size AS v_cup_size, pv.color AS v_color
+       FROM customer_wishlist cw
+       LEFT JOIN products p ON p.id = cw.product_id
+       LEFT JOIN product_variants pv ON pv.id = cw.variant_id
+       WHERE cw.customer_id IS NULL AND cw.visitor_id = $1
+       ORDER BY cw.created_at DESC`,
+      [visitorId]
+    );
+    rows = result.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
-  if (error) return res.status(500).json({ error: error.message });
-
-  const wishlist = (data || [])
-    .filter((row) => row.products)
+  const wishlist = rows
+    .filter((row) => row.product_id)
     .map((row) => ({
-      ...row.products,
+      id: row.product_id,
+      name: row.product_name,
+      slug: row.product_slug,
+      image_url: row.product_image_url,
+      base_price: row.product_base_price,
+      compare_at_price: row.product_compare_at_price,
+      status: row.product_status,
       variant_id: row.variant_id || null,
-      variant_label: row.variant
-        ? [row.variant.size, row.variant.cup_size, row.variant.color].filter(Boolean).join(' / ')
+      variant_label: row.v_id
+        ? [row.v_size, row.v_cup_size, row.v_color].filter(Boolean).join(' / ')
         : null,
       wishlisted_at: row.created_at,
     }));
@@ -61,15 +76,16 @@ export async function addGuestWishlist(req, res) {
     return res.status(400).json({ error: 'visitor_id and product_id are required' });
   }
 
-  const { error } = await supabaseAdmin.from('customer_wishlist').insert({
-    customer_id: null,
-    visitor_id: cleanVisitor,
-    product_id,
-    variant_id: variant_id || null,
-  });
-
-  if (error && error.code !== '23505') {
-    return res.status(500).json({ error: 'Failed to add to wishlist' });
+  try {
+    await query(
+      `INSERT INTO customer_wishlist (customer_id, visitor_id, product_id, variant_id)
+       VALUES (NULL, $1, $2, $3)`,
+      [cleanVisitor, product_id, variant_id || null]
+    );
+  } catch (err) {
+    if (err.code !== '23505') {
+      return res.status(500).json({ error: 'Failed to add to wishlist' });
+    }
   }
   res.status(201).json({ success: true });
 }
@@ -78,15 +94,19 @@ export async function removeGuestWishlist(req, res) {
   const visitorId = req.query.visitor_id ? String(req.query.visitor_id).trim() : null;
   if (!visitorId) return res.status(400).json({ error: 'visitor_id query param is required' });
 
-  const { error, count } = await supabaseAdmin
-    .from('customer_wishlist')
-    .delete({ count: 'exact' })
-    .is('customer_id', null)
-    .eq('visitor_id', visitorId)
-    .eq('product_id', req.params.productId);
+  let rowCount;
+  try {
+    const result = await query(
+      `DELETE FROM customer_wishlist
+       WHERE customer_id IS NULL AND visitor_id = $1 AND product_id = $2`,
+      [visitorId, req.params.productId]
+    );
+    rowCount = result.rowCount;
+  } catch {
+    return res.status(500).json({ error: 'Failed to remove from wishlist' });
+  }
 
-  if (error) return res.status(500).json({ error: 'Failed to remove from wishlist' });
-  if (!count) return res.status(404).json({ error: 'Not in wishlist' });
+  if (!rowCount) return res.status(404).json({ error: 'Not in wishlist' });
   res.json({ success: true });
 }
 
@@ -98,15 +118,18 @@ wishlistMergeRouter.post('/', requireCustomer, async (req, res) => {
 
   const incoming = [];
   if (cleanVisitor) {
-    const { data: guestRows, error: guestErr } = await supabaseAdmin
-      .from('customer_wishlist')
-      .select('id, product_id, variant_id')
-      .is('customer_id', null)
-      .eq('visitor_id', cleanVisitor);
-
-    if (guestErr) return res.status(500).json({ error: 'Failed to read guest wishlist' });
-    for (const row of guestRows || []) {
-      incoming.push({ product_id: row.product_id, variant_id: row.variant_id || null });
+    try {
+      const { rows: guestRows } = await query(
+        `SELECT id, product_id, variant_id
+         FROM customer_wishlist
+         WHERE customer_id IS NULL AND visitor_id = $1`,
+        [cleanVisitor]
+      );
+      for (const row of guestRows) {
+        incoming.push({ product_id: row.product_id, variant_id: row.variant_id || null });
+      }
+    } catch {
+      return res.status(500).json({ error: 'Failed to read guest wishlist' });
     }
   }
 
@@ -118,14 +141,20 @@ wishlistMergeRouter.post('/', requireCustomer, async (req, res) => {
     }
   }
 
-  const { data: existingRows, error: exErr } = await supabaseAdmin
-    .from('customer_wishlist')
-    .select('id, product_id, variant_id')
-    .eq('customer_id', req.customer.id);
+  let existingRows;
+  try {
+    const result = await query(
+      `SELECT id, product_id, variant_id
+       FROM customer_wishlist
+       WHERE customer_id = $1`,
+      [req.customer.id]
+    );
+    existingRows = result.rows;
+  } catch {
+    return res.status(500).json({ error: 'Failed to load existing wishlist' });
+  }
 
-  if (exErr) return res.status(500).json({ error: 'Failed to load existing wishlist' });
-
-  const existingByProduct = new Map((existingRows || []).map((r) => [r.product_id, r]));
+  const existingByProduct = new Map(existingRows.map((r) => [r.product_id, r]));
   const dedupedToInsert = new Map();
   let mergedCount = 0;
 
@@ -133,10 +162,10 @@ wishlistMergeRouter.post('/', requireCustomer, async (req, res) => {
     const existing = existingByProduct.get(item.product_id);
     if (existing) {
       if (!existing.variant_id && item.variant_id) {
-        await supabaseAdmin
-          .from('customer_wishlist')
-          .update({ variant_id: item.variant_id })
-          .eq('id', existing.id);
+        await query(
+          `UPDATE customer_wishlist SET variant_id = $1 WHERE id = $2`,
+          [item.variant_id, existing.id]
+        );
       }
       continue;
     }
@@ -151,19 +180,32 @@ wishlistMergeRouter.post('/', requireCustomer, async (req, res) => {
 
   if (dedupedToInsert.size > 0) {
     const rowsToInsert = Array.from(dedupedToInsert.values());
-    const { error: insErr } = await supabaseAdmin.from('customer_wishlist').insert(rowsToInsert);
-    if (insErr && insErr.code !== '23505') {
-      return res.status(500).json({ error: 'Failed to merge wishlist items' });
+    const valueTuples = [];
+    const insertParams = [];
+    rowsToInsert.forEach((r, idx) => {
+      const base = idx * 3;
+      valueTuples.push(`($${base + 1}, $${base + 2}, $${base + 3})`);
+      insertParams.push(r.customer_id, r.product_id, r.variant_id);
+    });
+    try {
+      await query(
+        `INSERT INTO customer_wishlist (customer_id, product_id, variant_id)
+         VALUES ${valueTuples.join(', ')}`,
+        insertParams
+      );
+    } catch (insErr) {
+      if (insErr.code !== '23505') {
+        return res.status(500).json({ error: 'Failed to merge wishlist items' });
+      }
     }
     mergedCount = rowsToInsert.length;
   }
 
   if (cleanVisitor) {
-    await supabaseAdmin
-      .from('customer_wishlist')
-      .delete()
-      .is('customer_id', null)
-      .eq('visitor_id', cleanVisitor);
+    await query(
+      `DELETE FROM customer_wishlist WHERE customer_id IS NULL AND visitor_id = $1`,
+      [cleanVisitor]
+    );
   }
 
   res.json({
@@ -179,44 +221,92 @@ router.get('/', requireAuth, requirePermission('products.view'), async (req, res
   const { product_id, customer_id, visitor_type, search, date_from, date_to } = req.query;
   const canViewPii = FULL_PII_ROLES.has(req.user?.role);
 
-  let query = supabaseAdmin
-    .from('customer_wishlist')
-    .select(
-      'id, customer_id, visitor_id, product_id, variant_id, created_at, product:products(id, name, slug, sku, image_url, base_price), variant:product_variants(id, sku, size, cup_size, color), customer:customers(id, name, email, phone)'
-    )
-    .order('created_at', { ascending: false });
+  const conditions = [];
+  const params = [];
 
-  if (product_id) query = query.eq('product_id', product_id);
-  if (customer_id) query = query.eq('customer_id', customer_id);
-  if (visitor_type === 'customer') query = query.not('customer_id', 'is', null);
-  if (visitor_type === 'guest') query = query.is('customer_id', null);
-  if (date_from) query = query.gte('created_at', new Date(date_from).toISOString());
+  if (product_id) {
+    params.push(product_id);
+    conditions.push(`cw.product_id = $${params.length}`);
+  }
+  if (customer_id) {
+    params.push(customer_id);
+    conditions.push(`cw.customer_id = $${params.length}`);
+  }
+  if (visitor_type === 'customer') {
+    conditions.push('cw.customer_id IS NOT NULL');
+  }
+  if (visitor_type === 'guest') {
+    conditions.push('cw.customer_id IS NULL');
+  }
+  if (date_from) {
+    params.push(new Date(date_from).toISOString());
+    conditions.push(`cw.created_at >= $${params.length}`);
+  }
   if (date_to) {
     const end = new Date(date_to);
     end.setHours(23, 59, 59, 999);
-    query = query.lte('created_at', end.toISOString());
+    params.push(end.toISOString());
+    conditions.push(`cw.created_at <= $${params.length}`);
   }
 
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
+  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  let items = (data || []).map((row) => {
+  let rows;
+  try {
+    const result = await query(
+      `SELECT cw.id, cw.customer_id, cw.visitor_id, cw.product_id, cw.variant_id, cw.created_at,
+              p.id AS p_id, p.name AS p_name, p.slug AS p_slug, p.sku AS p_sku, p.image_url AS p_image_url, p.base_price AS p_base_price,
+              pv.id AS v_id, pv.sku AS v_sku, pv.size AS v_size, pv.cup_size AS v_cup_size, pv.color AS v_color,
+              c.id AS c_id, c.name AS c_name, c.email AS c_email, c.phone AS c_phone
+       FROM customer_wishlist cw
+       LEFT JOIN products p ON p.id = cw.product_id
+       LEFT JOIN product_variants pv ON pv.id = cw.variant_id
+       LEFT JOIN customers c ON c.id = cw.customer_id
+       ${whereSql}
+       ORDER BY cw.created_at DESC`,
+      params
+    );
+    rows = result.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+
+  let items = rows.map((row) => {
     const isCustomer = Boolean(row.customer_id);
-    const customerRef = row.customer
+    const product = row.p_id
       ? {
-          id: row.customer.id,
-          name: row.customer.name,
-          email: canViewPii ? row.customer.email : maskEmail(row.customer.email),
-          phone: canViewPii ? row.customer.phone : maskPhone(row.customer.phone),
+          id: row.p_id,
+          name: row.p_name,
+          slug: row.p_slug,
+          sku: row.p_sku,
+          image_url: row.p_image_url,
+          base_price: row.p_base_price,
+        }
+      : null;
+    const variant = row.v_id
+      ? {
+          id: row.v_id,
+          sku: row.v_sku,
+          size: row.v_size,
+          cup_size: row.v_cup_size,
+          color: row.v_color,
+        }
+      : null;
+    const customerRef = row.c_id
+      ? {
+          id: row.c_id,
+          name: row.c_name,
+          email: canViewPii ? row.c_email : maskEmail(row.c_email),
+          phone: canViewPii ? row.c_phone : maskPhone(row.c_phone),
         }
       : null;
 
     return {
       id: row.id,
       product_id: row.product_id,
-      product: row.product,
+      product,
       variant_id: row.variant_id,
-      variant: row.variant,
+      variant,
       visitor_type: isCustomer ? 'customer' : 'guest',
       customer_id: row.customer_id,
       customer: customerRef,

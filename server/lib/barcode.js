@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 
 // Internal-only barcode, same idea as Myntra/Flipkart's own SKU barcodes — NOT a retail
 // EAN/UPC (those have to be licensed from GS1). Format: ELR + 10 digits (products) or
@@ -11,14 +11,15 @@ function randomDigits(length) {
 
 async function isBarcodeUsed(candidate) {
   const [prodRes, varRes] = await Promise.all([
-    supabaseAdmin.from('products').select('id').eq('barcode', candidate).maybeSingle(),
-    supabaseAdmin.from('product_variants').select('id').eq('barcode', candidate).maybeSingle(),
+    query('SELECT id FROM products WHERE barcode = $1 LIMIT 1', [candidate]),
+    query('SELECT id FROM product_variants WHERE barcode = $1 LIMIT 1', [candidate]).catch((err) => {
+      if (err.message?.includes('column "barcode" does not exist') || err.message?.includes('column product_variants.barcode does not exist')) {
+        return { rows: [] };
+      }
+      throw new Error(`Barcode uniqueness check failed (variants): ${err.message}`);
+    }),
   ]);
-  if (prodRes.error) throw new Error(`Barcode uniqueness check failed (products): ${prodRes.error.message}`);
-  if (varRes.error && !varRes.error.message?.includes('column product_variants.barcode does not exist')) {
-    throw new Error(`Barcode uniqueness check failed (variants): ${varRes.error.message}`);
-  }
-  return Boolean(prodRes.data || varRes.data);
+  return Boolean(prodRes.rows[0] || varRes.rows[0]);
 }
 
 async function generateWithPrefix(prefix) {

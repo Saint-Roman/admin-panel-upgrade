@@ -14,8 +14,9 @@ const url = SUPABASE_URL || 'https://placeholder.supabase.co';
 // Node 20 has no native WebSocket, which the Realtime client requires even though we don't use it — polyfill via `ws`.
 const clientOptions = { auth: { autoRefreshToken: false, persistSession: false }, realtime: { transport: ws } };
 
-// Service-role client: full access, server-side only. Never expose this key to the frontend.
+// Service-role client: server-side only (Supabase Auth admin APIs & unmigrated routes during RDS transition).
+// Never expose this key to the frontend.
 export const supabaseAdmin = createClient(url, SUPABASE_SERVICE_ROLE_KEY || 'placeholder-service-role-key', clientOptions);
 
-// Anon client: used to verify user JWTs coming from the admin frontend.
+// Anon client: used exclusively to verify Supabase Auth JWTs coming from the admin frontend & storefront.
 export const supabaseAnon = createClient(url, SUPABASE_ANON_KEY || 'placeholder-anon-key', clientOptions);

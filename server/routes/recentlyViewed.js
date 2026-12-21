@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { supabaseAdmin, supabaseAnon } from '../config/supabase.js';
+import { supabaseAnon } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { logAudit } from '../lib/audit.js';
 import { computeAvailableStock } from '../lib/stockStatus.js';
@@ -31,19 +32,18 @@ async function resolveOptionalCustomer(req) {
   const { data, error } = await supabaseAnon.auth.getUser(token);
   if (error || !data?.user) return null;
 
-  const { data: customer } = await supabaseAdmin
-    .from('customers')
-    .select('id, name, email')
-    .eq('auth_user_id', data.user.id)
-    .maybeSingle();
+  const { rows } = await query(
+    'SELECT id, name, email FROM customers WHERE auth_user_id = $1 LIMIT 1',
+    [data.user.id]
+  );
 
-  return customer || null;
+  return rows[0] || null;
 }
 
 async function getSettings() {
-  const { data } = await supabaseAdmin.from('recently_viewed_settings').select('*').eq('id', 1).maybeSingle();
+  const { rows } = await query('SELECT * FROM recently_viewed_settings WHERE id = 1 LIMIT 1');
   return (
-    data || {
+    rows[0] || {
       id: 1,
       enabled: true,
       max_items: 6,
@@ -72,19 +72,17 @@ export async function recordRecentlyViewed(req, res) {
   const windowMs = windowMinutes * 60 * 1000;
   const nowIso = new Date().toISOString();
 
-  let existingQuery = supabaseAdmin
-    .from('recently_viewed_products')
-    .select('id, view_count, last_viewed_at')
-    .eq('product_id', product_id);
-
-  if (customer) {
-    existingQuery = existingQuery.eq('customer_id', customer.id);
-  } else {
-    existingQuery = existingQuery.is('customer_id', null).eq('visitor_id', cleanVisitorId);
+  let existing;
+  try {
+    const findSql = customer
+      ? 'SELECT id, view_count, last_viewed_at FROM recently_viewed_products WHERE product_id = $1 AND customer_id = $2 LIMIT 1'
+      : 'SELECT id, view_count, last_viewed_at FROM recently_viewed_products WHERE product_id = $1 AND customer_id IS NULL AND visitor_id = $2 LIMIT 1';
+    const findParams = customer ? [product_id, customer.id] : [product_id, cleanVisitorId];
+    const { rows } = await query(findSql, findParams);
+    existing = rows[0] || null;
+  } catch (findErr) {
+    return res.status(500).json({ error: findErr.message });
   }
-
-  const { data: existing, error: findErr } = await existingQuery.maybeSingle();
-  if (findErr) return res.status(500).json({ error: findErr.message });
 
   if (existing) {
     const elapsedMs = Date.now() - new Date(existing.last_viewed_at).getTime();
@@ -92,42 +90,43 @@ export async function recordRecentlyViewed(req, res) {
       return res.json({ recorded: false, deduplicated: true, view_count: existing.view_count });
     }
 
-    const { data: updated, error: updErr } = await supabaseAdmin
-      .from('recently_viewed_products')
-      .update({
-        view_count: existing.view_count + 1,
-        last_viewed_at: nowIso,
-        ...(cleanVisitorId ? { visitor_id: cleanVisitorId } : {}),
-      })
-      .eq('id', existing.id)
-      .select('view_count, last_viewed_at')
-      .single();
-
-    if (updErr) return res.status(500).json({ error: updErr.message });
-    return res.json({ recorded: true, deduplicated: false, ...updated });
+    try {
+      const { rows } = cleanVisitorId
+        ? await query(
+            `UPDATE recently_viewed_products
+             SET view_count = $1, last_viewed_at = $2, visitor_id = $3
+             WHERE id = $4
+             RETURNING view_count, last_viewed_at`,
+            [existing.view_count + 1, nowIso, cleanVisitorId, existing.id]
+          )
+        : await query(
+            `UPDATE recently_viewed_products
+             SET view_count = $1, last_viewed_at = $2
+             WHERE id = $3
+             RETURNING view_count, last_viewed_at`,
+            [existing.view_count + 1, nowIso, existing.id]
+          );
+      return res.json({ recorded: true, deduplicated: false, ...rows[0] });
+    } catch (updErr) {
+      return res.status(500).json({ error: updErr.message });
+    }
   }
 
-  const { data: inserted, error: insErr } = await supabaseAdmin
-    .from('recently_viewed_products')
-    .insert({
-      product_id,
-      customer_id: customer ? customer.id : null,
-      visitor_id: cleanVisitorId,
-      view_count: 1,
-      last_viewed_at: nowIso,
-    })
-    .select('view_count, last_viewed_at')
-    .single();
-
-  if (insErr) {
+  try {
+    const { rows } = await query(
+      `INSERT INTO recently_viewed_products (product_id, customer_id, visitor_id, view_count, last_viewed_at)
+       VALUES ($1, $2, $3, 1, $4)
+       RETURNING view_count, last_viewed_at`,
+      [product_id, customer ? customer.id : null, cleanVisitorId, nowIso]
+    );
+    res.status(201).json({ recorded: true, deduplicated: false, ...rows[0] });
+  } catch (insErr) {
     // Handle concurrent insert race gracefully
     if (insErr.code === '23505') {
       return res.json({ recorded: false, deduplicated: true });
     }
     return res.status(400).json({ error: insErr.message });
   }
-
-  res.status(201).json({ recorded: true, deduplicated: false, ...inserted });
 }
 
 export async function getPublicRecentlyViewed(req, res) {
@@ -143,42 +142,54 @@ export async function getPublicRecentlyViewed(req, res) {
     return res.json({ items: [], enabled: true, settings });
   }
 
-  let query = supabaseAdmin
-    .from('recently_viewed_products')
-    .select(
-      'id, view_count, last_viewed_at, product:products!inner(id, name, slug, image_url, base_price, compare_at_price, status, product_variants(stock_quantity, reserved_quantity, damaged_quantity, quarantined_quantity))'
-    )
-    .eq('products.status', 'active');
+  const ownerFilter = customer ? 'rvp.customer_id = $1' : 'rvp.customer_id IS NULL AND rvp.visitor_id = $1';
+  const ownerParam = customer ? customer.id : cleanVisitorId;
+  const orderBy =
+    settings.sort_by === 'most_viewed'
+      ? 'rvp.view_count DESC, rvp.last_viewed_at DESC'
+      : 'rvp.last_viewed_at DESC';
 
-  if (customer) {
-    query = query.eq('customer_id', customer.id);
-  } else {
-    query = query.is('customer_id', null).eq('visitor_id', cleanVisitorId);
+  let rows;
+  try {
+    const result = await query(
+      `SELECT rvp.id, rvp.view_count, rvp.last_viewed_at,
+              p.id AS p_id, p.name AS p_name, p.slug AS p_slug, p.image_url AS p_image_url,
+              p.base_price AS p_base_price, p.compare_at_price AS p_compare_at_price,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                  'stock_quantity', pv.stock_quantity,
+                  'reserved_quantity', pv.reserved_quantity,
+                  'damaged_quantity', pv.damaged_quantity,
+                  'quarantined_quantity', pv.quarantined_quantity
+                ))
+                FROM product_variants pv
+                WHERE pv.product_id = p.id
+              ), '[]'::json) AS product_variants
+       FROM recently_viewed_products rvp
+       INNER JOIN products p ON p.id = rvp.product_id AND p.status = 'active'
+       WHERE ${ownerFilter}
+       ORDER BY ${orderBy}`,
+      [ownerParam]
+    );
+    rows = result.rows;
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
   }
 
-  query =
-    settings.sort_by === 'most_viewed'
-      ? query.order('view_count', { ascending: false }).order('last_viewed_at', { ascending: false })
-      : query.order('last_viewed_at', { ascending: false });
-
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
-
-  let items = (data || [])
-    .filter((row) => row.product)
+  let items = rows
     .filter((row) => {
       if (!settings.only_in_stock) return true;
-      const variants = row.product.product_variants || [];
+      const variants = row.product_variants || [];
       return variants.some((v) => computeAvailableStock(v) > 0);
     })
     .slice(0, Math.max(1, Number(settings.max_items) || 6))
     .map((row) => ({
-      id: row.product.id,
-      name: row.product.name,
-      slug: row.product.slug,
-      image_url: row.product.image_url,
-      base_price: row.product.base_price,
-      compare_at_price: row.product.compare_at_price,
+      id: row.p_id,
+      name: row.p_name,
+      slug: row.p_slug,
+      image_url: row.p_image_url,
+      base_price: row.p_base_price,
+      compare_at_price: row.p_compare_at_price,
       view_count: row.view_count,
       last_viewed_at: row.last_viewed_at,
     }));
@@ -220,13 +231,27 @@ router.put('/settings', requireAuth, requirePermission('products.edit'), async (
     patch.sort_by = sort_by;
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('recently_viewed_settings')
-    .upsert(patch, { onConflict: 'id' })
-    .select()
-    .single();
+  const cols = Object.keys(patch);
+  const vals = cols.map((k) => patch[k]);
+  const placeholders = cols.map((_, idx) => `$${idx + 1}`).join(', ');
+  const updateAssignments = cols
+    .filter((c) => c !== 'id')
+    .map((c) => `${c} = EXCLUDED.${c}`)
+    .join(', ');
 
-  if (error) return res.status(400).json({ error: error.message });
+  let data;
+  try {
+    const result = await query(
+      `INSERT INTO recently_viewed_settings (${cols.join(', ')})
+       VALUES (${placeholders})
+       ON CONFLICT (id) DO UPDATE SET ${updateAssignments}
+       RETURNING *`,
+      vals
+    );
+    data = result.rows[0];
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,
@@ -243,45 +268,79 @@ router.get('/', requireAuth, requirePermission('products.view'), async (req, res
   const { product_id, date_from, date_to, visitor_type, search, sort } = req.query;
   const canViewPii = FULL_PII_ROLES.has(req.user?.role);
 
-  let query = supabaseAdmin
-    .from('recently_viewed_products')
-    .select(
-      'id, product_id, customer_id, visitor_id, view_count, last_viewed_at, created_at, product:products(id, name, slug, sku, image_url), customer:customers(id, name, email, phone)'
-    );
+  const conditions = [];
+  const params = [];
 
-  if (product_id) query = query.eq('product_id', product_id);
-  if (date_from) query = query.gte('last_viewed_at', new Date(date_from).toISOString());
+  if (product_id) {
+    params.push(product_id);
+    conditions.push(`rvp.product_id = $${params.length}`);
+  }
+  if (date_from) {
+    params.push(new Date(date_from).toISOString());
+    conditions.push(`rvp.last_viewed_at >= $${params.length}`);
+  }
   if (date_to) {
     const end = new Date(date_to);
     end.setHours(23, 59, 59, 999);
-    query = query.lte('last_viewed_at', end.toISOString());
+    params.push(end.toISOString());
+    conditions.push(`rvp.last_viewed_at <= $${params.length}`);
   }
-  if (visitor_type === 'customer') query = query.not('customer_id', 'is', null);
-  if (visitor_type === 'guest') query = query.is('customer_id', null);
+  if (visitor_type === 'customer') conditions.push('rvp.customer_id IS NOT NULL');
+  if (visitor_type === 'guest') conditions.push('rvp.customer_id IS NULL');
 
-  query =
+  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const orderBy =
     sort === 'most_viewed'
-      ? query.order('view_count', { ascending: false }).order('last_viewed_at', { ascending: false })
-      : query.order('last_viewed_at', { ascending: false });
+      ? 'rvp.view_count DESC, rvp.last_viewed_at DESC'
+      : 'rvp.last_viewed_at DESC';
 
-  const [{ data, error }, settings] = await Promise.all([query, getSettings()]);
-  if (error) return res.status(500).json({ error: error.message });
+  let rows;
+  let settings;
+  try {
+    const [dataRes, loadedSettings] = await Promise.all([
+      query(
+        `SELECT rvp.id, rvp.product_id, rvp.customer_id, rvp.visitor_id, rvp.view_count, rvp.last_viewed_at, rvp.created_at,
+                p.id AS p_id, p.name AS p_name, p.slug AS p_slug, p.sku AS p_sku, p.image_url AS p_image_url,
+                c.id AS c_id, c.name AS c_name, c.email AS c_email, c.phone AS c_phone
+         FROM recently_viewed_products rvp
+         LEFT JOIN products p ON p.id = rvp.product_id
+         LEFT JOIN customers c ON c.id = rvp.customer_id
+         ${whereSql}
+         ORDER BY ${orderBy}`,
+        params
+      ),
+      getSettings(),
+    ]);
+    rows = dataRes.rows;
+    settings = loadedSettings;
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 
-  let items = (data || []).map((row) => {
+  let items = rows.map((row) => {
     const isCustomer = Boolean(row.customer_id);
-    const customerRef = row.customer
+    const product = row.p_id
       ? {
-          id: row.customer.id,
-          name: row.customer.name,
-          email: canViewPii ? row.customer.email : maskEmail(row.customer.email),
-          phone: canViewPii ? row.customer.phone : maskPhone(row.customer.phone),
+          id: row.p_id,
+          name: row.p_name,
+          slug: row.p_slug,
+          sku: row.p_sku,
+          image_url: row.p_image_url,
+        }
+      : null;
+    const customerRef = row.c_id
+      ? {
+          id: row.c_id,
+          name: row.c_name,
+          email: canViewPii ? row.c_email : maskEmail(row.c_email),
+          phone: canViewPii ? row.c_phone : maskPhone(row.c_phone),
         }
       : null;
 
     return {
       id: row.id,
       product_id: row.product_id,
-      product: row.product,
+      product,
       visitor_type: isCustomer ? 'customer' : 'guest',
       customer: customerRef,
       visitor_id: row.visitor_id,

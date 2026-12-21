@@ -1,4 +1,5 @@
-import { supabaseAnon, supabaseAdmin } from '../config/supabase.js';
+import { supabaseAnon } from '../config/supabase.js';
+import { query } from '../config/db.js';
 
 export const SESSION_TIMEOUT_MINUTES = 60;
 
@@ -124,13 +125,12 @@ export async function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Invalid or expired session', code: 'UNAUTHORIZED' });
   }
 
-  const { data: profile, error: profileError } = await supabaseAdmin
-    .from('profiles')
-    .select('*')
-    .eq('id', data.user.id)
-    .maybeSingle();
-
-  if (profileError) {
+  let profile = null;
+  try {
+    const { rows } = await query('SELECT * FROM profiles WHERE id = $1 LIMIT 1', [data.user.id]);
+    profile = rows[0] ?? null;
+  } catch (profileError) {
+    console.error('[auth] Staff profile lookup failed:', profileError?.message || profileError);
     return res.status(500).json({ error: 'Failed to verify staff profile', code: 'AUTH_LOOKUP_FAILED' });
   }
 

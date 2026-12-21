@@ -1,11 +1,11 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { hasPermission, requireAuth } from '../middleware/auth.js';
 import { maskEmail, maskPhone } from '../lib/customerStats.js';
 
 const router = Router();
 
-// Sanitize user query for safe PostgREST `.or()` filter usage
+// Sanitize user query for safe ILIKE pattern matching
 function sanitizeTerm(raw) {
   return String(raw || '')
     .trim()
@@ -26,46 +26,56 @@ router.get('/', requireAuth, async (req, res) => {
   const canCustomers = hasPermission(req.user, 'customers.view');
   const canViewPii = hasPermission(req.user, 'customers.view_pii');
 
-  const [ordersRes, productsRes, customersRes] = await Promise.all([
-    canOrders
-      ? supabaseAdmin
-          .from('orders')
-          .select('id, order_number, customer_name, status, total, tracking_number, created_at')
-          .or(`order_number.ilike.${pattern},customer_name.ilike.${pattern},tracking_number.ilike.${pattern}`)
-          .order('created_at', { ascending: false })
-          .limit(6)
-      : Promise.resolve({ data: [] }),
-    canProducts
-      ? supabaseAdmin
-          .from('products')
-          .select('id, name, sku, status, base_price')
-          .or(`name.ilike.${pattern},sku.ilike.${pattern}`)
-          .order('created_at', { ascending: false })
-          .limit(6)
-      : Promise.resolve({ data: [] }),
-    canCustomers
-      ? supabaseAdmin
-          .from('customers')
-          .select('id, name, email, phone')
-          .or(`name.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`)
-          .order('created_at', { ascending: false })
-          .limit(6)
-      : Promise.resolve({ data: [] }),
-  ]);
+  try {
+    const [ordersRes, productsRes, customersRes] = await Promise.all([
+      canOrders
+        ? query(
+            `SELECT id, order_number, customer_name, status, total, tracking_number, created_at
+             FROM orders
+             WHERE order_number ILIKE $1 OR customer_name ILIKE $1 OR tracking_number ILIKE $1
+             ORDER BY created_at DESC
+             LIMIT 6`,
+            [pattern]
+          )
+        : Promise.resolve({ rows: [] }),
+      canProducts
+        ? query(
+            `SELECT id, name, sku, status, base_price
+             FROM products
+             WHERE name ILIKE $1 OR sku ILIKE $1
+             ORDER BY created_at DESC
+             LIMIT 6`,
+            [pattern]
+          )
+        : Promise.resolve({ rows: [] }),
+      canCustomers
+        ? query(
+            `SELECT id, name, email, phone
+             FROM customers
+             WHERE name ILIKE $1 OR email ILIKE $1 OR phone ILIKE $1
+             ORDER BY created_at DESC
+             LIMIT 6`,
+            [pattern]
+          )
+        : Promise.resolve({ rows: [] }),
+    ]);
 
-  const customers = (customersRes.data ?? []).map((c) => ({
-    id: c.id,
-    name: c.name,
-    email: canViewPii ? c.email : maskEmail(c.email),
-    phone: canViewPii ? c.phone : maskPhone(c.phone),
-  }));
+    const customers = (customersRes.rows ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      email: canViewPii ? c.email : maskEmail(c.email),
+      phone: canViewPii ? c.phone : maskPhone(c.phone),
+    }));
 
-  res.json({
-    query: q,
-    orders: ordersRes.data ?? [],
-    products: productsRes.data ?? [],
-    customers,
-  });
+    res.json({
+      query: q,
+      orders: ordersRes.rows ?? [],
+      products: productsRes.rows ?? [],
+      customers,
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 export default router;

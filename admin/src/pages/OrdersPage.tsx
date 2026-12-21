@@ -20,6 +20,7 @@ import {
   PackageCheck,
   ShieldAlert,
   ClipboardList,
+  RefreshCw,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -449,13 +450,15 @@ export function OrdersPage() {
     payment_attempts?: { id: string; gateway?: string; provider_payment_id?: string; status?: string; created_at: string }[]
     refunds?: { id: string; amount: number; status: string; created_at: string }[]
     refunded_total?: number
-    shipments?: { id: string; provider?: string; awb?: string; tracking_url?: string; status?: string; estimated_delivery?: string }[]
-    tracking_events?: { id: string; status?: string; location?: string; description?: string; event_time?: string }[]
+    shipments?: { id: string; provider?: string; courier_name?: string; awb?: string; label_url?: string; tracking_url?: string; status?: string; is_active?: boolean; estimated_delivery?: string }[]
+    tracking_events?: { id: string; status?: string; provider_status?: string; normalized_status?: string; location?: string; description?: string; event_time?: string }[]
   } | null>(null)
   const [drawerLoading, setDrawerLoading] = useState(false)
   const [drawerNotes, setDrawerNotes] = useState('')
   const [savingNotes, setSavingNotes] = useState(false)
   const [updatingPayment, setUpdatingPayment] = useState(false)
+  const [bookingShipment, setBookingShipment] = useState(false)
+  const [syncingTracking, setSyncingTracking] = useState(false)
 
   // Confirm dialog for cancel/refund transitions
   const [confirmAction, setConfirmAction] = useState<{ ids: string[]; status: Status } | null>(null)
@@ -523,6 +526,45 @@ export function OrdersPage() {
   const { data: couriersData } = useApiResource<{ couriers: string[] }>('/orders/couriers')
   const { data: inventoryData } = useApiResource<{ variants: InventoryVariant[] }>('/inventory')
   const { data: customersData } = useApiResource<{ customers: Customer[] }>('/customers')
+  const { data: courierConfig } = useApiResource<{ provider: string; configured: boolean; webhook_configured: boolean; pickup_location: string }>('/shipping/config')
+
+  async function handleBookShiprocket(orderId: string) {
+    setBookingShipment(true)
+    try {
+      const res = await apiFetch(`/shipping/shipments/${orderId}/book`, { method: 'POST', body: JSON.stringify({}) })
+      if (res?.idempotent) {
+        toast.info(res.message || 'Active shipment already exists for this order')
+      } else {
+        toast.success(`Shiprocket booked${res?.shipment?.awb ? ` · AWB ${res.shipment.awb}` : ''}`)
+      }
+      refetch()
+      setDrawerRefreshKey((k) => k + 1)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to book shipment via Shiprocket')
+    } finally {
+      setBookingShipment(false)
+    }
+  }
+
+  async function handleSyncTracking(orderId: string) {
+    setSyncingTracking(true)
+    try {
+      const res = await apiFetch(`/shipping/shipments/${orderId}/track?sync=true`)
+      if (!res?.configured) {
+        toast.info('Shiprocket credentials are not configured on the server; showing stored tracking events.')
+      } else if (res?.order_status_updated) {
+        toast.success(`Tracking synced · Order status updated to ${formatStatus(res.order_status)}`)
+      } else {
+        toast.success(`Tracking synced (${Array.isArray(res?.events) ? res.events.length : 0} events)`)
+      }
+      refetch()
+      setDrawerRefreshKey((k) => k + 1)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to sync tracking')
+    } finally {
+      setSyncingTracking(false)
+    }
+  }
 
   useEffect(() => {
     setSelectedIds(new Set())
@@ -1381,6 +1423,30 @@ export function OrdersPage() {
                       Ready to Ship
                     </Button>
                   )}
+                  {['confirmed', 'processing', 'packed', 'ready_to_ship'].includes(drawerData.order.status) &&
+                    !(drawerData.shipments?.some((s) => s.is_active !== false && s.awb)) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={bookingShipment}
+                        title={courierConfig?.configured ? 'Create Shiprocket order & assign AWB' : 'Shiprocket credentials not configured in server/.env'}
+                        onClick={() => handleBookShiprocket(drawerData.order.id)}
+                      >
+                        <Truck />
+                        {bookingShipment ? 'Booking…' : 'Book Shiprocket'}
+                      </Button>
+                    )}
+                  {(drawerData.order.tracking_number || drawerData.shipments?.some((s) => s.is_active !== false && s.awb)) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={syncingTracking}
+                      onClick={() => handleSyncTracking(drawerData.order.id)}
+                    >
+                      <RefreshCw className={syncingTracking ? 'animate-spin' : ''} />
+                      {syncingTracking ? 'Syncing…' : 'Sync Tracking'}
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1512,7 +1578,10 @@ export function OrdersPage() {
                     <div className="mt-2 flex flex-col gap-1 rounded-lg border border-border p-2 text-xs">
                       {drawerData.tracking_events.map((ev) => (
                         <div key={ev.id} className="flex justify-between gap-2">
-                          <span>{ev.status || ev.description}</span>
+                          <span>
+                            {ev.provider_status || ev.normalized_status || ev.status || ev.description}
+                            {ev.location ? ` · ${ev.location}` : ''}
+                          </span>
                           <span className="text-muted-foreground">
                             {ev.event_time ? new Date(ev.event_time).toLocaleString('en-IN') : ''}
                           </span>

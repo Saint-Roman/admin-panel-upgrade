@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { logAudit } from '../lib/audit.js';
 import { requirePermission } from '../lib/inventoryLedger.js';
@@ -16,10 +16,12 @@ function slugifyTag(name) {
 
 // List all tags (admin)
 router.get('/', requireAuth, requirePermission('products.view'), async (req, res) => {
-  const { data, error } = await supabaseAdmin.from('tags').select('*').order('name', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ tags: data });
+  try {
+    const { rows } = await query('SELECT * FROM tags ORDER BY name ASC');
+    res.json({ tags: rows });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 
 // Create a new tag (admin)
@@ -30,10 +32,15 @@ router.post('/', requireAuth, requirePermission('products.edit'), async (req, re
   const trimmed = String(name).trim();
   const slug = slugifyTag(trimmed);
 
-  const { data, error } = await supabaseAdmin.from('tags').insert({ name: trimmed, slug }).select().single();
-
-  if (error) {
-    if (error.code === '23505' || error.message.includes('duplicate')) {
+  let data;
+  try {
+    const { rows } = await query(
+      'INSERT INTO tags (name, slug) VALUES ($1, $2) RETURNING *',
+      [trimmed, slug]
+    );
+    data = rows[0];
+  } catch (error) {
+    if (error.code === '23505' || error.message?.includes('duplicate')) {
       return res.status(409).json({ error: 'Tag already exists', code: 'DUPLICATE_TAG' });
     }
     return res.status(400).json({ error: error.message });
@@ -58,49 +65,53 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
   const trimmed = String(name).trim();
   const slug = slugifyTag(trimmed);
 
-  const { data: before } = await supabaseAdmin.from('tags').select('name, slug').eq('id', req.params.id).maybeSingle();
-  if (!before) return res.status(404).json({ error: 'Tag not found' });
+  try {
+    const beforeRes = await query('SELECT name, slug FROM tags WHERE id = $1 LIMIT 1', [req.params.id]);
+    const before = beforeRes.rows[0] ?? null;
+    if (!before) return res.status(404).json({ error: 'Tag not found' });
 
-  const { data, error } = await supabaseAdmin
-    .from('tags')
-    .update({ name: trimmed, slug })
-    .eq('id', req.params.id)
-    .select()
-    .single();
+    const { rows } = await query(
+      'UPDATE tags SET name = $1, slug = $2 WHERE id = $3 RETURNING *',
+      [trimmed, slug, req.params.id]
+    );
+    const data = rows[0];
 
-  if (error) {
-    if (error.code === '23505' || error.message.includes('duplicate')) {
+    logAudit({
+      actorEmail: req.user.email,
+      action: 'update',
+      entityType: 'tag',
+      entityId: data.id,
+      details: { before, after: { name: data.name, slug: data.slug } },
+    });
+
+    res.json({ tag: data });
+  } catch (error) {
+    if (error.code === '23505' || error.message?.includes('duplicate')) {
       return res.status(409).json({ error: 'Another tag with that name or slug already exists', code: 'DUPLICATE_TAG' });
     }
     return res.status(400).json({ error: error.message });
   }
-
-  logAudit({
-    actorEmail: req.user.email,
-    action: 'update',
-    entityType: 'tag',
-    entityId: data.id,
-    details: { before, after: { name: data.name, slug: data.slug } },
-  });
-
-  res.json({ tag: data });
 });
 
 // Delete a tag (admin)
 router.delete('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
-  const { data: before } = await supabaseAdmin.from('tags').select('name, slug').eq('id', req.params.id).maybeSingle();
-  const { error } = await supabaseAdmin.from('tags').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message });
+  try {
+    const beforeRes = await query('SELECT name, slug FROM tags WHERE id = $1 LIMIT 1', [req.params.id]);
+    const before = beforeRes.rows[0] ?? null;
+    await query('DELETE FROM tags WHERE id = $1', [req.params.id]);
 
-  logAudit({
-    actorEmail: req.user.email,
-    action: 'delete',
-    entityType: 'tag',
-    entityId: req.params.id,
-    details: before || null,
-  });
+    logAudit({
+      actorEmail: req.user.email,
+      action: 'delete',
+      entityType: 'tag',
+      entityId: req.params.id,
+      details: before || null,
+    });
 
-  res.status(204).send();
+    res.status(204).send();
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 });
 
 export default router;

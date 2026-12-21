@@ -9,6 +9,10 @@ services:
     envVars:
       - key: PORT
         value: 4000
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SSL
+        value: "true"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_ANON_KEY
@@ -24,6 +28,21 @@ services:
       - key: WHATSAPP_VERIFY_TOKEN
         sync: false
       - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+
+  # Scheduled abandoned-cart reminder runner (calls /api/abandoned-carts/run-scheduled every 30 min)
+  - type: cron
+    name: saint-roman-abandoned-cart-cron
+    runtime: node
+    schedule: "*/30 * * * *"
+    buildCommand: "true"
+    startCommand: "node -e \"fetch(process.env.API_BASE_URL + '/abandoned-carts/run-scheduled', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.CRON_SECRET } }).then(async r => { console.log(r.status, await r.text()); if (!r.ok) process.exit(1); })\""
+    envVars:
+      - key: API_BASE_URL
+        value: https://saint-roman-api.onrender.com/api
+      - key: CRON_SECRET
         sync: false
 
   # Storefront — static HTML template, served as-is from html/ (same as local `npm run dev`).

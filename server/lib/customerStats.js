@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 
 export const EXCLUDED_ORDER_STATUSES = new Set(['cancelled', 'refund_completed']);
 export const HIGH_VALUE_SPEND_THRESHOLD = 5000;
@@ -99,23 +99,21 @@ function formatAddress(addr) {
 // for partial refunds), last_order_date, and real last_active_date (from carts/tickets/activity).
 export async function loadCustomersWithStats({ maskPii = false } = {}) {
   const [customersRes, ordersRes, returnsRes, cartsRes, ticketsRes] = await Promise.all([
-    supabaseAdmin.from('customers').select('*').order('created_at', { ascending: false }),
-    supabaseAdmin.from('orders').select('id, customer_id, total, status, shipping_address, created_at'),
-    supabaseAdmin.from('returns').select('id, order_id, status, refund_amount'),
-    supabaseAdmin.from('carts').select('customer_id, updated_at'),
-    supabaseAdmin.from('support_tickets').select('customer_id, created_at'),
+    query('SELECT * FROM customers ORDER BY created_at DESC'),
+    query('SELECT id, customer_id, total, status, shipping_address, created_at FROM orders'),
+    query('SELECT id, order_id, status, refund_amount FROM returns'),
+    query('SELECT customer_id, updated_at FROM carts'),
+    query('SELECT customer_id, created_at FROM support_tickets'),
   ]);
 
-  if (customersRes.error) throw new Error(customersRes.error.message);
-
   const ordersByCustomer = new Map();
-  for (const o of ordersRes.data ?? []) {
+  for (const o of ordersRes.rows ?? []) {
     if (!o.customer_id) continue;
     if (!ordersByCustomer.has(o.customer_id)) ordersByCustomer.set(o.customer_id, []);
     ordersByCustomer.get(o.customer_id).push(o);
   }
 
-  const allReturns = returnsRes.data ?? [];
+  const allReturns = returnsRes.rows ?? [];
 
   // Build real Last Active Date map strictly from non-order recorded activity (carts + support tickets)
   const lastActiveByCustomer = new Map();
@@ -126,10 +124,10 @@ export async function loadCustomersWithStats({ maskPii = false } = {}) {
       lastActiveByCustomer.set(cid, iso);
     }
   };
-  for (const c of cartsRes.data ?? []) recordActivity(c.customer_id, c.updated_at);
-  for (const t of ticketsRes.data ?? []) recordActivity(t.customer_id, t.created_at);
+  for (const c of cartsRes.rows ?? []) recordActivity(c.customer_id, c.updated_at);
+  for (const t of ticketsRes.rows ?? []) recordActivity(t.customer_id, t.created_at);
 
-  return (customersRes.data ?? []).map((customer) => {
+  return (customersRes.rows ?? []).map((customer) => {
     const custOrders = ordersByCustomer.get(customer.id) ?? [];
     const custOrderIds = new Set(custOrders.map((o) => o.id));
     const custReturns = allReturns.filter((r) => custOrderIds.has(r.order_id));

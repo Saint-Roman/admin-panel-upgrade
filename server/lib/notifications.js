@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 
 // Business rule: notify administrators ONLY when available stock falls strictly below 50 units.
 export const LOW_STOCK_THRESHOLD = 50;
@@ -58,18 +58,38 @@ export function buildStockAlertContent(variant) {
 // - Stock < 50: creates/reactivates one unread alert on threshold crossing; never duplicates
 //   while remaining below 50; updates displayed stock count without resetting `is_read`.
 export async function syncLowStockNotifications() {
-  const [{ data: variants, error: varErr }, { data: existingRows, error: notifErr }] = await Promise.all([
-    supabaseAdmin
-      .from('product_variants')
-      .select('id, sku, size, color, stock_quantity, reserved_quantity, product:products(id, name, sku, status)'),
-    supabaseAdmin
-      .from('admin_notifications')
-      .select('id, dedup_key, category, severity, title, message, entity_id, link_path, is_read, is_resolved, created_at, updated_at')
-      .eq('category', 'low_stock'),
+  const [variantsRes, existingRes] = await Promise.all([
+    query(
+      `SELECT pv.id, pv.sku, pv.size, pv.color, pv.stock_quantity, pv.reserved_quantity,
+              p.id AS product_id, p.name AS product_name, p.sku AS product_sku, p.status AS product_status
+       FROM product_variants pv
+       LEFT JOIN products p ON p.id = pv.product_id`
+    ),
+    query(
+      `SELECT id, dedup_key, category, severity, title, message, entity_id, link_path,
+              is_read, is_resolved, created_at, updated_at
+       FROM admin_notifications
+       WHERE category = 'low_stock'`
+    ),
   ]);
 
-  if (varErr) throw new Error(varErr.message);
-  if (notifErr) throw new Error(notifErr.message);
+  const variants = (variantsRes.rows ?? []).map((row) => ({
+    id: row.id,
+    sku: row.sku,
+    size: row.size,
+    color: row.color,
+    stock_quantity: row.stock_quantity,
+    reserved_quantity: row.reserved_quantity,
+    product: row.product_id
+      ? {
+          id: row.product_id,
+          name: row.product_name,
+          sku: row.product_sku,
+          status: row.product_status,
+        }
+      : null,
+  }));
+  const existingRows = existingRes.rows ?? [];
 
   const existingByKey = new Map();
   for (const row of existingRows ?? []) {
@@ -97,77 +117,67 @@ export async function syncLowStockNotifications() {
     });
 
     if (decision.action === 'insert') {
-      await supabaseAdmin.from('admin_notifications').insert({
-        dedup_key: info.dedupKey,
-        category: 'low_stock',
-        severity: info.severity,
-        title: info.title,
-        message: info.message,
-        entity_type: 'product_variant',
-        entity_id: String(variant.id),
-        link_path: info.linkPath,
-        target_roles: ['admin', 'super_admin', 'manager', 'warehouse'],
-        is_read: false,
-        is_resolved: false,
-        created_at: now,
-        updated_at: now,
-      });
+      await query(
+        `INSERT INTO admin_notifications (
+          dedup_key, category, severity, title, message, entity_type, entity_id,
+          link_path, target_roles, is_read, is_resolved, created_at, updated_at
+        ) VALUES ($1, 'low_stock', $2, $3, $4, 'product_variant', $5, $6, $7, false, false, $8, $8)`,
+        [
+          info.dedupKey,
+          info.severity,
+          info.title,
+          info.message,
+          String(variant.id),
+          info.linkPath,
+          ['admin', 'super_admin', 'manager', 'warehouse'],
+          now,
+        ]
+      );
     } else if (decision.action === 'reactivate') {
-      await supabaseAdmin
-        .from('admin_notifications')
-        .update({
-          severity: info.severity,
-          title: info.title,
-          message: info.message,
-          link_path: info.linkPath,
-          is_read: false,
-          is_resolved: false,
-          created_at: now,
-          updated_at: now,
-        })
-        .eq('id', existing.id);
+      await query(
+        `UPDATE admin_notifications
+         SET severity = $1, title = $2, message = $3, link_path = $4,
+             is_read = false, is_resolved = false, created_at = $5, updated_at = $5
+         WHERE id = $6`,
+        [info.severity, info.title, info.message, info.linkPath, now, existing.id]
+      );
     } else if (decision.action === 'refresh_metadata') {
-      await supabaseAdmin
-        .from('admin_notifications')
-        .update({
-          severity: info.severity,
-          title: info.title,
-          message: info.message,
-          link_path: info.linkPath,
-          updated_at: now,
-        })
-        .eq('id', existing.id);
+      await query(
+        `UPDATE admin_notifications
+         SET severity = $1, title = $2, message = $3, link_path = $4, updated_at = $5
+         WHERE id = $6`,
+        [info.severity, info.title, info.message, info.linkPath, now, existing.id]
+      );
     } else if (decision.action === 'resolve') {
-      await supabaseAdmin
-        .from('admin_notifications')
-        .update({
-          is_resolved: true,
-          is_read: true,
-          updated_at: now,
-        })
-        .eq('id', existing.id);
+      await query(
+        `UPDATE admin_notifications
+         SET is_resolved = true, is_read = true, updated_at = $1
+         WHERE id = $2`,
+        [now, existing.id]
+      );
     }
   }
 
   // Resolve alerts whose variants were deleted or archived
-  for (const row of existingRows ?? []) {
+  for (const row of existingRows) {
     if (!row.is_resolved && row.dedup_key && !seenKeys.has(row.dedup_key)) {
-      await supabaseAdmin
-        .from('admin_notifications')
-        .update({ is_resolved: true, is_read: true, updated_at: now })
-        .eq('id', row.id);
+      await query(
+        `UPDATE admin_notifications
+         SET is_resolved = true, is_read = true, updated_at = $1
+         WHERE id = $2`,
+        [now, row.id]
+      );
     }
   }
 
   // Fetch final active unresolved low-stock notifications
-  const { data: activeRows, error: finalErr } = await supabaseAdmin
-    .from('admin_notifications')
-    .select('id, category, severity, title, message, entity_id, link_path, target_roles, is_read, is_resolved, created_at, updated_at')
-    .eq('category', 'low_stock')
-    .eq('is_resolved', false)
-    .order('created_at', { ascending: false });
-
-  if (finalErr) throw new Error(finalErr.message);
+  const { rows: activeRows } = await query(
+    `SELECT id, category, severity, title, message, entity_id, link_path,
+            target_roles, is_read, is_resolved, created_at, updated_at
+     FROM admin_notifications
+     WHERE category = 'low_stock' AND is_resolved = false
+     ORDER BY created_at DESC`
+  );
 
   return (activeRows ?? []).map((row) => {
     const v = row.entity_id ? variantById.get(String(row.entity_id)) : null;

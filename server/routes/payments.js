@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireCustomer } from './customer.js';
 import { logAudit } from '../lib/audit.js';
@@ -22,8 +22,20 @@ import {
   safeEmitAdminAlert,
   optionalPermission,
 } from '../lib/razorpay.js';
+import {
+  sendTransactionalOrderNotification,
+  maybeSendFirstPurchaseWelcome,
+} from '../lib/orderNotifications.js';
 
 const router = Router();
+
+async function fetchOrderItems(orderId) {
+  const { rows } = await query(
+    'SELECT variant_id, quantity FROM order_items WHERE order_id = $1',
+    [orderId]
+  );
+  return rows;
+}
 
 // Public config for storefront checkout (never returns secrets)
 router.get('/config', (req, res) => {
@@ -70,64 +82,93 @@ router.post('/create-order', requireCustomer, async (req, res) => {
       return res.status(gwErr.status || 502).json({ error: gwErr.message });
     }
 
-    const { data: order, error: orderError } = await supabaseAdmin
-      .from('orders')
-      .insert({
-        order_number: orderNumber,
-        customer_id: req.customer.id,
-        customer_name,
-        customer_email: customer_email || null,
-        customer_phone,
-        shipping_address: shipping_address || null,
-        notes: notes || null,
-        subtotal: pricing.subtotal,
-        shipping_fee: pricing.shippingFee,
-        tax_amount: pricing.taxAmount,
-        discount_amount: pricing.discountAmount,
-        coupon_code: pricing.appliedCoupon?.code || null,
-        total: pricing.total,
-        status: 'pending',
-        payment_method: 'razorpay',
-        payment_status: 'pending',
-        razorpay_order_id: rzpOrder.id,
-        confirmation_token: confirmationToken,
-      })
-      .select('id, order_number, total, status, payment_status')
-      .single();
-
-    if (orderError) {
+    let order;
+    try {
+      const { rows } = await query(
+        `INSERT INTO orders (
+           order_number, customer_id, customer_name, customer_email, customer_phone,
+           shipping_address, notes, subtotal, shipping_fee, tax_amount, discount_amount,
+           coupon_code, total, status, payment_method, payment_status,
+           razorpay_order_id, confirmation_token
+         )
+         VALUES (
+           $1, $2, $3, $4, $5,
+           $6::jsonb, $7, $8, $9, $10, $11,
+           $12, $13, 'pending', 'razorpay', 'pending',
+           $14, $15
+         )
+         RETURNING id, order_number, total, status, payment_status`,
+        [
+          orderNumber,
+          req.customer.id,
+          customer_name,
+          customer_email || null,
+          customer_phone,
+          shipping_address != null ? JSON.stringify(shipping_address) : null,
+          notes || null,
+          pricing.subtotal,
+          pricing.shippingFee,
+          pricing.taxAmount,
+          pricing.discountAmount,
+          pricing.appliedCoupon?.code || null,
+          pricing.total,
+          rzpOrder.id,
+          confirmationToken,
+        ]
+      );
+      order = rows[0];
+    } catch (orderError) {
       await safeReleaseStock(pricing.lineItems, orderNumber, 'db_order_insert_failed');
       return res.status(500).json({ error: orderError.message });
     }
 
-    const orderItems = pricing.lineItems.map((li) => ({
-      order_id: order.id,
-      variant_id: li.variant_id,
-      sku: li.sku,
-      hsn_code: li.hsn_code,
-      gst_percent: li.gst_percent,
-      gst_amount: li.gst_amount,
-      product_name: li.product_name,
-      variant_label: li.variant_label,
-      quantity: li.quantity,
-      unit_price: li.unit_price,
-      line_total: li.line_total,
-    }));
+    try {
+      const itemValues = [];
+      const itemPlaceholders = pricing.lineItems.map((li) => {
+        const base = itemValues.length;
+        itemValues.push(
+          order.id,
+          li.variant_id,
+          li.sku,
+          li.hsn_code,
+          li.gst_percent,
+          li.gst_amount,
+          li.product_name,
+          li.variant_label,
+          li.quantity,
+          li.unit_price,
+          li.line_total
+        );
+        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11})`;
+      });
 
-    const { error: itemsError } = await supabaseAdmin.from('order_items').insert(orderItems);
-    if (itemsError) return res.status(500).json({ error: itemsError.message });
+      await query(
+        `INSERT INTO order_items (
+           order_id, variant_id, sku, hsn_code, gst_percent, gst_amount,
+           product_name, variant_label, quantity, unit_price, line_total
+         )
+         VALUES ${itemPlaceholders.join(', ')}`,
+        itemValues
+      );
+    } catch (itemsError) {
+      return res.status(500).json({ error: itemsError.message });
+    }
 
-    await supabaseAdmin.from('payment_attempts').insert({
-      order_id: order.id,
-      gateway: 'razorpay',
-      gateway_order_id: rzpOrder.id,
-      amount: pricing.total,
-      amount_paise: amountPaise,
-      currency: 'INR',
-      status: 'created',
-      idempotency_key: `rzp-order-${order.id}`,
-      raw_response: rzpOrder,
-    });
+    await query(
+      `INSERT INTO payment_attempts (
+         order_id, gateway, gateway_order_id, amount, amount_paise,
+         currency, status, idempotency_key, raw_response
+       )
+       VALUES ($1, 'razorpay', $2, $3, $4, 'INR', 'created', $5, $6::jsonb)`,
+      [
+        order.id,
+        rzpOrder.id,
+        pricing.total,
+        amountPaise,
+        `rzp-order-${order.id}`,
+        JSON.stringify(rzpOrder),
+      ]
+    );
 
     if (pricing.appliedCoupon) {
       await incrementCouponUsageAtomic(pricing.appliedCoupon);
@@ -172,41 +213,46 @@ router.post('/verify', requireCustomer, async (req, res) => {
     return res.status(400).json({ error: 'Invalid payment signature' });
   }
 
-  const { data: order, error: orderError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_number, customer_id, status, payment_status, confirmation_token, order_items(variant_id, quantity)')
-    .eq('razorpay_order_id', razorpay_order_id)
-    .maybeSingle();
+  let order;
+  try {
+    const { rows } = await query(
+      `SELECT id, order_number, customer_id, customer_name, customer_email, total, status, payment_status, confirmation_token
+       FROM orders
+       WHERE razorpay_order_id = $1
+       LIMIT 1`,
+      [razorpay_order_id]
+    );
+    order = rows[0] ?? null;
+  } catch (orderError) {
+    return res.status(500).json({ error: orderError.message });
+  }
 
-  if (orderError) return res.status(500).json({ error: orderError.message });
   if (!order) return res.status(404).json({ error: 'Order not found for this payment' });
 
   // Idempotent: if already paid, do not double-commit stock
   if (order.payment_status !== 'paid') {
+    const orderItems = await fetchOrderItems(order.id);
     const nextStatus = order.status === 'pending' ? 'confirmed' : order.status;
-    await supabaseAdmin
-      .from('orders')
-      .update({
-        status: nextStatus,
-        payment_status: 'paid',
-        razorpay_payment_id,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', order.id);
+    const nowIso = new Date().toISOString();
 
-    await supabaseAdmin
-      .from('payment_attempts')
-      .update({
-        gateway_payment_id: razorpay_payment_id,
-        status: 'captured',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('gateway_order_id', razorpay_order_id);
+    await query(
+      `UPDATE orders
+       SET status = $1, payment_status = 'paid', razorpay_payment_id = $2, updated_at = $3
+       WHERE id = $4`,
+      [nextStatus, razorpay_payment_id, nowIso, order.id]
+    );
 
-    await safeCommitStock(order.order_items || [], order.id);
+    await query(
+      `UPDATE payment_attempts
+       SET gateway_payment_id = $1, status = 'captured', updated_at = $2
+       WHERE gateway_order_id = $3`,
+      [razorpay_payment_id, nowIso, razorpay_order_id]
+    );
+
+    await safeCommitStock(orderItems, order.id);
 
     if (order.customer_id) {
-      await supabaseAdmin.from('carts').delete().eq('customer_id', order.customer_id);
+      await query('DELETE FROM carts WHERE customer_id = $1', [order.customer_id]);
     }
 
     logAudit({
@@ -223,6 +269,15 @@ router.post('/verify', requireCustomer, async (req, res) => {
         source: 'system',
       },
     });
+
+    sendTransactionalOrderNotification({
+      eventType: 'order_confirmed',
+      order: { ...order, status: nextStatus, payment_status: 'paid' },
+    }).catch(() => {});
+
+    if (order.customer_id) {
+      maybeSendFirstPurchaseWelcome({ customerId: order.customer_id }).catch(() => {});
+    }
   }
 
   res.json({
@@ -260,49 +315,61 @@ router.post('/webhook', async (req, res) => {
   const gatewayPaymentId = paymentEntity?.id || refundEntity?.payment_id || null;
 
   // Deduplicate via unique provider_event_id
-  const { data: existingEvent } = await supabaseAdmin
-    .from('payment_events')
-    .select('id, processed')
-    .eq('provider_event_id', eventId)
-    .maybeSingle();
+  const { rows: existingEventRows } = await query(
+    'SELECT id, processed FROM payment_events WHERE provider_event_id = $1 LIMIT 1',
+    [eventId]
+  );
 
-  if (existingEvent) {
+  if (existingEventRows[0]) {
     return res.status(200).json({ received: true, duplicate: true });
   }
 
   let matchedOrder = null;
   if (gatewayOrderId) {
-    const { data } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_number, customer_id, status, payment_status, total, order_items(variant_id, quantity)')
-      .eq('razorpay_order_id', gatewayOrderId)
-      .maybeSingle();
-    matchedOrder = data;
+    const { rows } = await query(
+      `SELECT id, order_number, customer_id, customer_name, customer_email, status, payment_status, total
+       FROM orders
+       WHERE razorpay_order_id = $1
+       LIMIT 1`,
+      [gatewayOrderId]
+    );
+    if (rows[0]) {
+      const orderItems = await fetchOrderItems(rows[0].id);
+      matchedOrder = { ...rows[0], order_items: orderItems };
+    }
   } else if (gatewayPaymentId) {
-    const { data } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_number, customer_id, status, payment_status, total, order_items(variant_id, quantity)')
-      .eq('razorpay_payment_id', gatewayPaymentId)
-      .maybeSingle();
-    matchedOrder = data;
+    const { rows } = await query(
+      `SELECT id, order_number, customer_id, customer_name, customer_email, status, payment_status, total
+       FROM orders
+       WHERE razorpay_payment_id = $1
+       LIMIT 1`,
+      [gatewayPaymentId]
+    );
+    if (rows[0]) {
+      const orderItems = await fetchOrderItems(rows[0].id);
+      matchedOrder = { ...rows[0], order_items: orderItems };
+    }
   }
 
-  const { data: insertedEvent, error: insertErr } = await supabaseAdmin
-    .from('payment_events')
-    .insert({
-      provider: 'razorpay',
-      provider_event_id: eventId,
-      event_type: eventType,
-      order_id: matchedOrder?.id || null,
-      gateway_payment_id: gatewayPaymentId,
-      signature_verified: true,
-      processed: false,
-      payload,
-    })
-    .select('id')
-    .single();
-
-  if (insertErr) {
+  let insertedEvent;
+  try {
+    const { rows } = await query(
+      `INSERT INTO payment_events (
+         provider, provider_event_id, event_type, order_id, gateway_payment_id,
+         signature_verified, processed, payload
+       )
+       VALUES ('razorpay', $1, $2, $3, $4, true, false, $5::jsonb)
+       RETURNING id`,
+      [
+        eventId,
+        eventType,
+        matchedOrder?.id || null,
+        gatewayPaymentId,
+        JSON.stringify(payload),
+      ]
+    );
+    insertedEvent = rows[0];
+  } catch (insertErr) {
     // Unique constraint race condition => safe duplicate
     if (insertErr.code === '23505') return res.status(200).json({ received: true, duplicate: true });
     return res.status(500).json({ error: insertErr.message });
@@ -312,30 +379,32 @@ router.post('/webhook', async (req, res) => {
     if (eventType === 'payment.captured' && matchedOrder) {
       if (matchedOrder.payment_status !== 'paid') {
         const nextStatus = matchedOrder.status === 'pending' ? 'confirmed' : matchedOrder.status;
-        await supabaseAdmin
-          .from('orders')
-          .update({
-            status: nextStatus,
-            payment_status: 'paid',
-            razorpay_payment_id: gatewayPaymentId,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', matchedOrder.id);
+        const nowIso = new Date().toISOString();
 
-        await supabaseAdmin
-          .from('payment_attempts')
-          .update({
-            gateway_payment_id: gatewayPaymentId,
-            method: paymentEntity?.method || null,
-            status: 'captured',
-            raw_response: paymentEntity,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('gateway_order_id', gatewayOrderId);
+        await query(
+          `UPDATE orders
+           SET status = $1, payment_status = 'paid', razorpay_payment_id = $2, updated_at = $3
+           WHERE id = $4`,
+          [nextStatus, gatewayPaymentId, nowIso, matchedOrder.id]
+        );
+
+        await query(
+          `UPDATE payment_attempts
+           SET gateway_payment_id = $1, method = $2, status = 'captured',
+               raw_response = $3::jsonb, updated_at = $4
+           WHERE gateway_order_id = $5`,
+          [
+            gatewayPaymentId,
+            paymentEntity?.method || null,
+            paymentEntity != null ? JSON.stringify(paymentEntity) : null,
+            nowIso,
+            gatewayOrderId,
+          ]
+        );
 
         await safeCommitStock(matchedOrder.order_items || [], matchedOrder.id);
         if (matchedOrder.customer_id) {
-          await supabaseAdmin.from('carts').delete().eq('customer_id', matchedOrder.customer_id);
+          await query('DELETE FROM carts WHERE customer_id = $1', [matchedOrder.customer_id]);
         }
 
         logAudit({
@@ -351,29 +420,42 @@ router.post('/webhook', async (req, res) => {
             source: 'system',
           },
         });
+
+        sendTransactionalOrderNotification({
+          eventType: 'order_confirmed',
+          order: { ...matchedOrder, status: nextStatus, payment_status: 'paid' },
+        }).catch(() => {});
+
+        if (matchedOrder.customer_id) {
+          maybeSendFirstPurchaseWelcome({ customerId: matchedOrder.customer_id }).catch(() => {});
+        }
       }
     } else if (eventType === 'payment.failed' && matchedOrder) {
       if (matchedOrder.payment_status !== 'paid' && matchedOrder.payment_status !== 'failed') {
-        await supabaseAdmin
-          .from('orders')
-          .update({
-            payment_status: 'failed',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', matchedOrder.id);
+        const nowIso = new Date().toISOString();
 
-        await supabaseAdmin
-          .from('payment_attempts')
-          .update({
-            gateway_payment_id: gatewayPaymentId,
-            method: paymentEntity?.method || null,
-            status: 'failed',
-            failure_code: paymentEntity?.error_code || null,
-            failure_reason: paymentEntity?.error_description || null,
-            raw_response: paymentEntity,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('gateway_order_id', gatewayOrderId);
+        await query(
+          `UPDATE orders
+           SET payment_status = 'failed', updated_at = $1
+           WHERE id = $2`,
+          [nowIso, matchedOrder.id]
+        );
+
+        await query(
+          `UPDATE payment_attempts
+           SET gateway_payment_id = $1, method = $2, status = 'failed',
+               failure_code = $3, failure_reason = $4, raw_response = $5::jsonb, updated_at = $6
+           WHERE gateway_order_id = $7`,
+          [
+            gatewayPaymentId,
+            paymentEntity?.method || null,
+            paymentEntity?.error_code || null,
+            paymentEntity?.error_description || null,
+            paymentEntity != null ? JSON.stringify(paymentEntity) : null,
+            nowIso,
+            gatewayOrderId,
+          ]
+        );
 
         await safeReleaseStock(matchedOrder.order_items || [], matchedOrder.id, 'payment_failed');
 
@@ -385,52 +467,66 @@ router.post('/webhook', async (req, res) => {
           entityId: matchedOrder.id,
           severity: 'high',
         });
+
+        sendTransactionalOrderNotification({
+          eventType: 'payment_failed',
+          order: matchedOrder,
+          meta: { reason: paymentEntity?.error_description || null },
+        }).catch(() => {});
       }
     } else if (eventType === 'refund.processed' && refundEntity) {
       const gatewayRefundId = refundEntity.id;
       const refundAmount = Number(refundEntity.amount || 0) / 100;
+      const nowIso = new Date().toISOString();
 
-      await supabaseAdmin
-        .from('refunds')
-        .update({
-          status: 'processed',
-          raw_response: refundEntity,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('gateway_refund_id', gatewayRefundId);
+      await query(
+        `UPDATE refunds
+         SET status = 'processed', raw_response = $1::jsonb, updated_at = $2
+         WHERE gateway_refund_id = $3`,
+        [JSON.stringify(refundEntity), nowIso, gatewayRefundId]
+      );
 
       if (matchedOrder) {
-        const { data: processedRefunds } = await supabaseAdmin
-          .from('refunds')
-          .select('amount')
-          .eq('order_id', matchedOrder.id)
-          .eq('status', 'processed');
+        const { rows: processedRefunds } = await query(
+          `SELECT amount FROM refunds
+           WHERE order_id = $1 AND status = 'processed'`,
+          [matchedOrder.id]
+        );
 
         const totalRefunded = (processedRefunds || []).reduce((sum, r) => sum + Number(r.amount || 0), 0);
         const isFullRefund = totalRefunded >= Number(matchedOrder.total || 0) || refundAmount >= Number(matchedOrder.total || 0);
 
-        await supabaseAdmin
-          .from('orders')
-          .update({
-            payment_status: isFullRefund ? 'refunded' : 'partially_refunded',
-            ...(isFullRefund ? { status: 'refund_completed' } : {}),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', matchedOrder.id);
+        if (isFullRefund) {
+          await query(
+            `UPDATE orders
+             SET payment_status = 'refunded', status = 'refund_completed', updated_at = $1
+             WHERE id = $2`,
+            [nowIso, matchedOrder.id]
+          );
+        } else {
+          await query(
+            `UPDATE orders
+             SET payment_status = 'partially_refunded', updated_at = $1
+             WHERE id = $2`,
+            [nowIso, matchedOrder.id]
+          );
+        }
       }
     }
 
-    await supabaseAdmin
-      .from('payment_events')
-      .update({ processed: true, processed_at: new Date().toISOString() })
-      .eq('id', insertedEvent.id);
+    await query(
+      `UPDATE payment_events
+       SET processed = true, processed_at = $1
+       WHERE id = $2`,
+      [new Date().toISOString(), insertedEvent.id]
+    );
 
     res.status(200).json({ received: true });
   } catch (err) {
-    await supabaseAdmin
-      .from('payment_events')
-      .update({ processing_error: err.message })
-      .eq('id', insertedEvent.id);
+    await query(
+      'UPDATE payment_events SET processing_error = $1 WHERE id = $2',
+      [err.message, insertedEvent.id]
+    ).catch(() => {});
     res.status(500).json({ error: err.message });
   }
 });
@@ -438,13 +534,45 @@ router.post('/webhook', async (req, res) => {
 // ─── Admin Refund Operations (with Maker-Checker Approval) ───
 
 router.get('/refunds', requireAuth, optionalPermission('finance.view'), async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('refunds')
-    .select('*, order:orders(order_number, customer_name, total, payment_method, payment_status)')
-    .order('created_at', { ascending: false });
+  try {
+    const { rows } = await query(
+      `SELECT r.*,
+              o.order_number AS _order_number,
+              o.customer_name AS _order_customer_name,
+              o.total AS _order_total,
+              o.payment_method AS _order_payment_method,
+              o.payment_status AS _order_payment_status
+       FROM refunds r
+       LEFT JOIN orders o ON o.id = r.order_id
+       ORDER BY r.created_at DESC`
+    );
 
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ refunds: data || [], approval_threshold: getRefundApprovalThreshold() });
+    const refunds = rows.map(
+      ({
+        _order_number,
+        _order_customer_name,
+        _order_total,
+        _order_payment_method,
+        _order_payment_status,
+        ...rest
+      }) => ({
+        ...rest,
+        order: _order_number != null
+          ? {
+              order_number: _order_number,
+              customer_name: _order_customer_name,
+              total: _order_total,
+              payment_method: _order_payment_method,
+              payment_status: _order_payment_status,
+            }
+          : null,
+      })
+    );
+
+    res.json({ refunds, approval_threshold: getRefundApprovalThreshold() });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 router.post('/refund', requireAuth, optionalPermission('refunds.create'), async (req, res) => {
@@ -455,20 +583,28 @@ router.post('/refund', requireAuth, optionalPermission('refunds.create'), async 
     return res.status(400).json({ error: 'order_id and a positive refund amount are required' });
   }
 
-  const { data: order, error: orderError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_number, total, payment_method, payment_status, razorpay_payment_id')
-    .eq('id', order_id)
-    .single();
+  let order;
+  try {
+    const { rows } = await query(
+      `SELECT id, order_number, total, payment_method, payment_status, razorpay_payment_id
+       FROM orders
+       WHERE id = $1
+       LIMIT 1`,
+      [order_id]
+    );
+    order = rows[0] ?? null;
+  } catch {
+    order = null;
+  }
 
-  if (orderError || !order) return res.status(404).json({ error: 'Order not found' });
+  if (!order) return res.status(404).json({ error: 'Order not found' });
 
   // Sum existing non-rejected/non-failed refunds to prevent over-refunding
-  const { data: priorRefunds } = await supabaseAdmin
-    .from('refunds')
-    .select('amount, status')
-    .eq('order_id', order_id)
-    .in('status', ['pending_approval', 'initiated', 'processed']);
+  const { rows: priorRefunds } = await query(
+    `SELECT amount, status FROM refunds
+     WHERE order_id = $1 AND status = ANY($2::text[])`,
+    [order_id, ['pending_approval', 'initiated', 'processed']]
+  );
 
   const priorTotal = (priorRefunds || []).reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const maxRefundable = Math.max(0, Math.round((Number(order.total) - priorTotal) * 100) / 100);
@@ -485,24 +621,30 @@ router.post('/refund', requireAuth, optionalPermission('refunds.create'), async 
   const idemKey = idempotency_key || `refund-${order_id}-${Date.now()}`;
 
   if (needsApproval) {
-    const { data: refundRow, error: insertErr } = await supabaseAdmin
-      .from('refunds')
-      .insert({
-        order_id,
-        return_id: return_id || null,
-        gateway: order.payment_method === 'razorpay' ? 'razorpay' : 'manual',
-        amount: refundAmount,
-        amount_paise: amountPaise,
-        reason: reason || null,
-        status: 'pending_approval',
-        approval_status: 'pending',
-        requested_by: req.user.email,
-        idempotency_key: idemKey,
-      })
-      .select()
-      .single();
-
-    if (insertErr) return res.status(400).json({ error: insertErr.message });
+    let refundRow;
+    try {
+      const { rows } = await query(
+        `INSERT INTO refunds (
+           order_id, return_id, gateway, amount, amount_paise, reason,
+           status, approval_status, requested_by, idempotency_key
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending_approval', 'pending', $7, $8)
+         RETURNING *`,
+        [
+          order_id,
+          return_id || null,
+          order.payment_method === 'razorpay' ? 'razorpay' : 'manual',
+          refundAmount,
+          amountPaise,
+          reason || null,
+          req.user.email,
+          idemKey,
+        ]
+      );
+      refundRow = rows[0];
+    } catch (insertErr) {
+      return res.status(400).json({ error: insertErr.message });
+    }
 
     logAudit({
       actorEmail: req.user.email,
@@ -538,37 +680,47 @@ router.post('/refund', requireAuth, optionalPermission('refunds.create'), async 
     }
   }
 
-  const { data: refundRow, error: insertErr } = await supabaseAdmin
-    .from('refunds')
-    .insert({
-      order_id,
-      return_id: return_id || null,
-      gateway: order.payment_method === 'razorpay' ? 'razorpay' : 'manual',
-      gateway_refund_id: gatewayRefund?.id || null,
-      amount: refundAmount,
-      amount_paise: amountPaise,
-      reason: reason || null,
-      status: refundStatus,
-      approval_status: 'not_required',
-      requested_by: req.user.email,
-      idempotency_key: idemKey,
-      raw_response: gatewayRefund,
-    })
-    .select()
-    .single();
-
-  if (insertErr) return res.status(400).json({ error: insertErr.message });
+  let refundRow;
+  try {
+    const { rows } = await query(
+      `INSERT INTO refunds (
+         order_id, return_id, gateway, gateway_refund_id, amount, amount_paise,
+         reason, status, approval_status, requested_by, idempotency_key, raw_response
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'not_required', $9, $10, $11::jsonb)
+       RETURNING *`,
+      [
+        order_id,
+        return_id || null,
+        order.payment_method === 'razorpay' ? 'razorpay' : 'manual',
+        gatewayRefund?.id || null,
+        refundAmount,
+        amountPaise,
+        reason || null,
+        refundStatus,
+        req.user.email,
+        idemKey,
+        gatewayRefund != null ? JSON.stringify(gatewayRefund) : null,
+      ]
+    );
+    refundRow = rows[0];
+  } catch (insertErr) {
+    return res.status(400).json({ error: insertErr.message });
+  }
 
   const newTotalRefunded = priorTotal + refundAmount;
   const isFullRefund = newTotalRefunded >= Number(order.total);
-  await supabaseAdmin
-    .from('orders')
-    .update({
-      payment_status: isFullRefund ? 'refunded' : 'partially_refunded',
-      status: refundStatus === 'processed' && isFullRefund ? 'refund_completed' : 'refund_initiated',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', order_id);
+  await query(
+    `UPDATE orders
+     SET payment_status = $1, status = $2, updated_at = $3
+     WHERE id = $4`,
+    [
+      isFullRefund ? 'refunded' : 'partially_refunded',
+      refundStatus === 'processed' && isFullRefund ? 'refund_completed' : 'refund_initiated',
+      new Date().toISOString(),
+      order_id,
+    ]
+  );
 
   logAudit({
     actorEmail: req.user.email,
@@ -588,13 +740,48 @@ router.post('/refund', requireAuth, optionalPermission('refunds.create'), async 
 });
 
 router.post('/refund/:id/approve', requireAuth, optionalPermission('refunds.approve'), async (req, res) => {
-  const { data: refund, error: fetchErr } = await supabaseAdmin
-    .from('refunds')
-    .select('*, order:orders(id, order_number, total, payment_method, razorpay_payment_id)')
-    .eq('id', req.params.id)
-    .single();
+  let refund = null;
+  try {
+    const { rows } = await query(
+      `SELECT r.*,
+              o.id AS _order_id,
+              o.order_number AS _order_number,
+              o.total AS _order_total,
+              o.payment_method AS _order_payment_method,
+              o.razorpay_payment_id AS _order_razorpay_payment_id
+       FROM refunds r
+       LEFT JOIN orders o ON o.id = r.order_id
+       WHERE r.id = $1
+       LIMIT 1`,
+      [req.params.id]
+    );
+    if (rows[0]) {
+      const {
+        _order_id,
+        _order_number,
+        _order_total,
+        _order_payment_method,
+        _order_razorpay_payment_id,
+        ...rest
+      } = rows[0];
+      refund = {
+        ...rest,
+        order: _order_id
+          ? {
+              id: _order_id,
+              order_number: _order_number,
+              total: _order_total,
+              payment_method: _order_payment_method,
+              razorpay_payment_id: _order_razorpay_payment_id,
+            }
+          : null,
+      };
+    }
+  } catch {
+    refund = null;
+  }
 
-  if (fetchErr || !refund) return res.status(404).json({ error: 'Refund not found' });
+  if (!refund) return res.status(404).json({ error: 'Refund not found' });
   if (refund.approval_status !== 'pending') {
     return res.status(400).json({ error: `Refund is not pending approval (current: ${refund.approval_status})` });
   }
@@ -621,39 +808,55 @@ router.post('/refund/:id/approve', requireAuth, optionalPermission('refunds.appr
     }
   }
 
-  const { data: updated, error: updateErr } = await supabaseAdmin
-    .from('refunds')
-    .update({
-      status: nextStatus,
-      approval_status: 'approved',
-      approved_by: req.user.email,
-      approved_at: new Date().toISOString(),
-      gateway_refund_id: gatewayRefund?.id || refund.gateway_refund_id,
-      raw_response: gatewayRefund || refund.raw_response,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', refund.id)
-    .select()
-    .single();
-
-  if (updateErr) return res.status(400).json({ error: updateErr.message });
+  const nowIso = new Date().toISOString();
+  const nextRawResponse = gatewayRefund || refund.raw_response;
+  let updated;
+  try {
+    const { rows } = await query(
+      `UPDATE refunds
+       SET status = $1,
+           approval_status = 'approved',
+           approved_by = $2,
+           approved_at = $3,
+           gateway_refund_id = $4,
+           raw_response = $5::jsonb,
+           updated_at = $6
+       WHERE id = $7
+       RETURNING *`,
+      [
+        nextStatus,
+        req.user.email,
+        nowIso,
+        gatewayRefund?.id || refund.gateway_refund_id,
+        nextRawResponse != null ? JSON.stringify(nextRawResponse) : null,
+        nowIso,
+        refund.id,
+      ]
+    );
+    updated = rows[0];
+  } catch (updateErr) {
+    return res.status(400).json({ error: updateErr.message });
+  }
 
   if (refund.order_id) {
-    const { data: allRefunds } = await supabaseAdmin
-      .from('refunds')
-      .select('amount')
-      .eq('order_id', refund.order_id)
-      .in('status', ['initiated', 'processed']);
+    const { rows: allRefunds } = await query(
+      `SELECT amount FROM refunds
+       WHERE order_id = $1 AND status = ANY($2::text[])`,
+      [refund.order_id, ['initiated', 'processed']]
+    );
     const totalRefunded = (allRefunds || []).reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const isFull = totalRefunded >= Number(refund.order?.total || 0);
-    await supabaseAdmin
-      .from('orders')
-      .update({
-        payment_status: isFull ? 'refunded' : 'partially_refunded',
-        status: nextStatus === 'processed' && isFull ? 'refund_completed' : 'refund_initiated',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', refund.order_id);
+    await query(
+      `UPDATE orders
+       SET payment_status = $1, status = $2, updated_at = $3
+       WHERE id = $4`,
+      [
+        isFull ? 'refunded' : 'partially_refunded',
+        nextStatus === 'processed' && isFull ? 'refund_completed' : 'refund_initiated',
+        new Date().toISOString(),
+        refund.order_id,
+      ]
+    );
   }
 
   logAudit({
@@ -669,32 +872,41 @@ router.post('/refund/:id/approve', requireAuth, optionalPermission('refunds.appr
 
 router.post('/refund/:id/reject', requireAuth, optionalPermission('refunds.approve'), async (req, res) => {
   const { reason } = req.body;
-  const { data: refund, error: fetchErr } = await supabaseAdmin
-    .from('refunds')
-    .select('id, approval_status, requested_by')
-    .eq('id', req.params.id)
-    .single();
+  let refund = null;
+  try {
+    const { rows } = await query(
+      'SELECT id, approval_status, requested_by FROM refunds WHERE id = $1 LIMIT 1',
+      [req.params.id]
+    );
+    refund = rows[0] ?? null;
+  } catch {
+    refund = null;
+  }
 
-  if (fetchErr || !refund) return res.status(404).json({ error: 'Refund not found' });
+  if (!refund) return res.status(404).json({ error: 'Refund not found' });
   if (refund.approval_status !== 'pending') {
     return res.status(400).json({ error: 'Refund is not pending approval' });
   }
 
-  const { data: updated, error: updateErr } = await supabaseAdmin
-    .from('refunds')
-    .update({
-      status: 'rejected',
-      approval_status: 'rejected',
-      approved_by: req.user.email,
-      approved_at: new Date().toISOString(),
-      reason: reason || 'Rejected by approver',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', refund.id)
-    .select()
-    .single();
-
-  if (updateErr) return res.status(400).json({ error: updateErr.message });
+  const nowIso = new Date().toISOString();
+  let updated;
+  try {
+    const { rows } = await query(
+      `UPDATE refunds
+       SET status = 'rejected',
+           approval_status = 'rejected',
+           approved_by = $1,
+           approved_at = $2,
+           reason = $3,
+           updated_at = $4
+       WHERE id = $5
+       RETURNING *`,
+      [req.user.email, nowIso, reason || 'Rejected by approver', nowIso, refund.id]
+    );
+    updated = rows[0];
+  } catch (updateErr) {
+    return res.status(400).json({ error: updateErr.message });
+  }
 
   logAudit({
     actorEmail: req.user.email,

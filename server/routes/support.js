@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { supabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { sendEmail } from '../lib/email.js';
@@ -14,13 +14,17 @@ const STATUSES = ['open', 'in_progress', 'waiting_for_customer', 'resolved', 'cl
 
 // List active staff members for ticket assignment dropdown
 router.get('/agents', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('profiles')
-    .select('id, full_name, role, designation')
-    .neq('is_active', false)
-    .order('full_name', { ascending: true });
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ agents: data ?? [] });
+  try {
+    const { rows } = await query(
+      `SELECT id, full_name, role, designation
+       FROM profiles
+       WHERE is_active IS DISTINCT FROM false
+       ORDER BY full_name ASC`
+    );
+    res.json({ agents: rows ?? [] });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 const replySchema = z.object({
@@ -28,34 +32,55 @@ const replySchema = z.object({
   body: z.string().trim().min(1, 'Reply message cannot be empty').max(4000),
 });
 
-function applyFilters(query, { priority, search }) {
-  if (priority) query = query.eq('priority', priority);
+function buildFilters({ priority, search }) {
+  const conditions = [];
+  const params = [];
+
+  if (priority) {
+    params.push(priority);
+    conditions.push(`priority = $${params.length}`);
+  }
   if (search) {
     const clean = String(search).replace(/[%_,()]/g, '').slice(0, 80);
     if (clean) {
-      const term = `%${clean}%`;
-      query = query.or(
-        `ticket_number.ilike.${term},customer_name.ilike.${term},customer_email.ilike.${term},subject.ilike.${term},message.ilike.${term}`
+      params.push(`%${clean}%`);
+      const idx = params.length;
+      conditions.push(
+        `(ticket_number ILIKE $${idx} OR customer_name ILIKE $${idx} OR customer_email ILIKE $${idx} OR subject ILIKE $${idx} OR message ILIKE $${idx})`
       );
     }
   }
-  return query;
+
+  return { conditions, params };
 }
 
 router.get('/', async (req, res) => {
   const { status, priority, search } = req.query;
   const filterParams = { priority, search };
 
-  let query = applyFilters(supabaseAdmin.from('support_tickets').select('*'), filterParams);
-  if (status) query = query.eq('status', status);
-  query = query.order('created_at', { ascending: false });
+  const base = buildFilters(filterParams);
+  const listConditions = [...base.conditions];
+  const listParams = [...base.params];
+  if (status) {
+    listParams.push(status);
+    listConditions.push(`status = $${listParams.length}`);
+  }
 
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
+  const listWhere = listConditions.length ? `WHERE ${listConditions.join(' AND ')}` : '';
+  const countsWhere = base.conditions.length ? `WHERE ${base.conditions.join(' AND ')}` : '';
 
-  const countsQuery = applyFilters(supabaseAdmin.from('support_tickets').select('status'), filterParams);
-  const { data: countsRows, error: countsError } = await countsQuery;
-  if (countsError) return res.status(500).json({ error: countsError.message });
+  let data;
+  let countsRows;
+  try {
+    const [listRes, countsRes] = await Promise.all([
+      query(`SELECT * FROM support_tickets ${listWhere} ORDER BY created_at DESC`, listParams),
+      query(`SELECT status FROM support_tickets ${countsWhere}`, base.params),
+    ]);
+    data = listRes.rows;
+    countsRows = countsRes.rows;
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 
   const counts = { all: countsRows.length };
   for (const s of STATUSES) counts[s] = 0;
@@ -76,14 +101,22 @@ router.put('/:id', async (req, res) => {
   if (assigned_to !== undefined) patch.assigned_to = assigned_to || null;
   if (category !== undefined) patch.category = category;
 
-  const { data, error } = await supabaseAdmin
-    .from('support_tickets')
-    .update(patch)
-    .eq('id', req.params.id)
-    .select()
-    .single();
+  const cols = Object.keys(patch);
+  const params = cols.map((c) => patch[c]);
+  const setSql = cols.map((c, idx) => `${c} = $${idx + 1}`).join(', ');
+  params.push(req.params.id);
 
-  if (error) return res.status(400).json({ error: error.message });
+  let data;
+  try {
+    const { rows } = await query(
+      `UPDATE support_tickets SET ${setSql} WHERE id = $${params.length} RETURNING *`,
+      params
+    );
+    if (!rows[0]) return res.status(400).json({ error: 'Ticket not found' });
+    data = rows[0];
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 
   await logAudit({
     actorEmail: req.user.email,
@@ -99,25 +132,31 @@ router.put('/:id', async (req, res) => {
 });
 
 router.get('/:id/messages', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('support_ticket_messages')
-    .select('*')
-    .eq('ticket_id', req.params.id)
-    .order('created_at', { ascending: true });
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ messages: data ?? [] });
+  try {
+    const { rows } = await query(
+      `SELECT * FROM support_ticket_messages WHERE ticket_id = $1 ORDER BY created_at ASC`,
+      [req.params.id]
+    );
+    res.json({ messages: rows ?? [] });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 // Dispatch a customer-visible reply via Email or WhatsApp (or log an internal note)
 router.post('/:id/reply', validateBody(replySchema), async (req, res) => {
   const { channel, body } = req.body;
-  const { data: ticket, error: ticketErr } = await supabaseAdmin
-    .from('support_tickets')
-    .select('*')
-    .eq('id', req.params.id)
-    .maybeSingle();
+  let ticket;
+  try {
+    const { rows } = await query(
+      'SELECT * FROM support_tickets WHERE id = $1 LIMIT 1',
+      [req.params.id]
+    );
+    ticket = rows[0] || null;
+  } catch (ticketErr) {
+    return res.status(500).json({ error: ticketErr.message });
+  }
 
-  if (ticketErr) return res.status(500).json({ error: ticketErr.message });
   if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
 
   let deliveryStatus = 'sent';
@@ -140,12 +179,11 @@ router.post('/:id/reply', validateBody(replySchema), async (req, res) => {
   } else if (channel === 'whatsapp') {
     let phone = ticket.customer_phone || null;
     if (!phone && ticket.wa_conversation_id) {
-      const { data: conv } = await supabaseAdmin
-        .from('wa_conversations')
-        .select('phone')
-        .eq('id', ticket.wa_conversation_id)
-        .maybeSingle();
-      phone = conv?.phone || null;
+      const { rows: convRows } = await query(
+        'SELECT phone FROM wa_conversations WHERE id = $1 LIMIT 1',
+        [ticket.wa_conversation_id]
+      );
+      phone = convRows[0]?.phone || null;
     }
     if (!phone) {
       return res.status(400).json({ error: 'No WhatsApp phone number linked to this ticket' });
@@ -157,12 +195,14 @@ router.post('/:id/reply', validateBody(replySchema), async (req, res) => {
       try {
         await wa.sendText(phone, body);
         if (ticket.wa_conversation_id) {
-          await supabaseAdmin.from('wa_messages').insert({
-            conversation_id: ticket.wa_conversation_id,
-            direction: 'out',
-            message_type: 'text',
-            payload: { kind: 'text', bodyText: body, agent: req.user.email },
-          });
+          await query(
+            `INSERT INTO wa_messages (conversation_id, direction, message_type, payload)
+             VALUES ($1, 'out', 'text', $2::jsonb)`,
+            [
+              ticket.wa_conversation_id,
+              JSON.stringify({ kind: 'text', bodyText: body, agent: req.user.email }),
+            ]
+          );
         }
       } catch (err) {
         deliveryStatus = 'failed';
@@ -171,27 +211,26 @@ router.post('/:id/reply', validateBody(replySchema), async (req, res) => {
     }
   }
 
-  const { data: savedMsg, error: msgErr } = await supabaseAdmin
-    .from('support_ticket_messages')
-    .insert({
-      ticket_id: ticket.id,
-      sender_type: 'agent',
-      sender_name: req.user.full_name || req.user.email,
-      channel,
-      body,
-      delivery_status: deliveryStatus,
-    })
-    .select()
-    .single();
-
-  if (msgErr) return res.status(500).json({ error: msgErr.message });
+  let savedMsg;
+  try {
+    const { rows } = await query(
+      `INSERT INTO support_ticket_messages
+         (ticket_id, sender_type, sender_name, channel, body, delivery_status)
+       VALUES ($1, 'agent', $2, $3, $4, $5)
+       RETURNING *`,
+      [ticket.id, req.user.full_name || req.user.email, channel, body, deliveryStatus]
+    );
+    savedMsg = rows[0];
+  } catch (msgErr) {
+    return res.status(500).json({ error: msgErr.message });
+  }
 
   // Move open ticket into in_progress automatically on first agent reply
   if (ticket.status === 'open') {
-    await supabaseAdmin
-      .from('support_tickets')
-      .update({ status: 'in_progress', updated_at: new Date().toISOString() })
-      .eq('id', ticket.id);
+    await query(
+      `UPDATE support_tickets SET status = 'in_progress', updated_at = $1 WHERE id = $2`,
+      [new Date().toISOString(), ticket.id]
+    );
   }
 
   res.status(201).json({ message: savedMsg, delivery_status: deliveryStatus, delivery_note: deliveryNote });
@@ -199,49 +238,56 @@ router.post('/:id/reply', validateBody(replySchema), async (req, res) => {
 
 // Close/resume a handed-off WhatsApp conversation so the bot can respond again
 router.post('/:id/resume-bot', async (req, res) => {
-  const { data: ticket } = await supabaseAdmin
-    .from('support_tickets')
-    .select('wa_conversation_id')
-    .eq('id', req.params.id)
-    .maybeSingle();
+  try {
+    const { rows } = await query(
+      'SELECT wa_conversation_id FROM support_tickets WHERE id = $1 LIMIT 1',
+      [req.params.id]
+    );
+    const ticket = rows[0];
 
-  if (!ticket?.wa_conversation_id) {
-    return res.status(400).json({ error: 'Ticket is not linked to a WhatsApp conversation' });
+    if (!ticket?.wa_conversation_id) {
+      return res.status(400).json({ error: 'Ticket is not linked to a WhatsApp conversation' });
+    }
+
+    await query(
+      `UPDATE wa_conversations SET status = 'closed', updated_at = $1 WHERE id = $2`,
+      [new Date().toISOString(), ticket.wa_conversation_id]
+    );
+    res.json({ resumed: true });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
-
-  const { error } = await supabaseAdmin
-    .from('wa_conversations')
-    .update({ status: 'closed', updated_at: new Date().toISOString() })
-    .eq('id', ticket.wa_conversation_id);
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ resumed: true });
 });
 
 router.get('/:id/transcript', async (req, res) => {
-  const { data: ticket, error: ticketError } = await supabaseAdmin
-    .from('support_tickets')
-    .select('wa_conversation_id')
-    .eq('id', req.params.id)
-    .maybeSingle();
+  try {
+    const { rows: ticketRows } = await query(
+      'SELECT wa_conversation_id FROM support_tickets WHERE id = $1 LIMIT 1',
+      [req.params.id]
+    );
+    const ticket = ticketRows[0];
+    if (!ticket?.wa_conversation_id) return res.json({ messages: [] });
 
-  if (ticketError) return res.status(500).json({ error: ticketError.message });
-  if (!ticket?.wa_conversation_id) return res.json({ messages: [] });
-
-  const { data, error } = await supabaseAdmin
-    .from('wa_messages')
-    .select('direction, message_type, payload, created_at')
-    .eq('conversation_id', ticket.wa_conversation_id)
-    .order('created_at', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ messages: data });
+    const { rows } = await query(
+      `SELECT direction, message_type, payload, created_at
+       FROM wa_messages
+       WHERE conversation_id = $1
+       ORDER BY created_at ASC`,
+      [ticket.wa_conversation_id]
+    );
+    res.json({ messages: rows });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 router.delete('/:id', async (req, res) => {
-  const { error } = await supabaseAdmin.from('support_tickets').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message });
-  res.status(204).send();
+  try {
+    await query('DELETE FROM support_tickets WHERE id = $1', [req.params.id]);
+    res.status(204).send();
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 export default router;

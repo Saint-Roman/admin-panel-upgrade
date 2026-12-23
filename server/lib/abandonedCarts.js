@@ -329,7 +329,7 @@ export async function sendReminder(cart, options = {}) {
       query(
         `SELECT id
          FROM whatsapp_message_logs
-         WHERE phone = $1 AND message_type = 'abandoned_cart' AND status = 'sent' AND created_at >= $2
+         WHERE phone = $1 AND message_type = 'abandoned_cart' AND status IN ('sent', 'delivered', 'read') AND created_at >= $2
          LIMIT 1`,
         [phone, capCutoff]
       ),

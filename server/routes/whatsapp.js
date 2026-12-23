@@ -10,30 +10,139 @@ const router = Router();
 // verification below (not requireAuth) is what actually keeps this endpoint honest.
 
 // ─── GET /webhook — Meta's one-time subscription handshake ──────────────
-router.get('/webhook', (req, res) => {
-  const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
-  const challenge = req.query['hub.challenge'];
+function timingSafeEqualString(a, b) {
+  const aBuf = Buffer.from(a);
+  const bBuf = Buffer.from(b);
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+export function handleWebhookVerification(req, res) {
+  const mode = req.query?.['hub.mode'];
+  const token = req.query?.['hub.verify_token'];
+  const challenge = req.query?.['hub.challenge'];
 
   const expectedToken = process.env.WHATSAPP_VERIFY_TOKEN;
-  if (mode === 'subscribe' && expectedToken && token === expectedToken) {
-    return res.status(200).send(challenge);
+  if (
+    mode === 'subscribe' &&
+    expectedToken &&
+    typeof token === 'string' &&
+    typeof challenge === 'string' &&
+    timingSafeEqualString(token, expectedToken)
+  ) {
+    return res.status(200).type('text/plain').send(challenge);
   }
-  res.sendStatus(403);
-});
+  return res.sendStatus(403);
+}
 
-// ─── POST /webhook — inbound messages ────────────────────────────────────
+router.get('/webhook', handleWebhookVerification);
 
-function verifySignature(req) {
+// ─── POST /webhook — inbound messages & delivery statuses ────────────────
+
+export function verifySignature(req) {
   const secret = process.env.WHATSAPP_APP_SECRET;
-  const header = req.get('x-hub-signature-256');
-  if (!secret || !header || !req.rawBody) return false;
+  const header = typeof req.get === 'function'
+    ? req.get('x-hub-signature-256')
+    : req.headers?.['x-hub-signature-256'];
+  if (!secret || typeof header !== 'string' || !header || !req.rawBody) return false;
 
   const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(req.rawBody).digest('hex');
-  const expectedBuf = Buffer.from(expected);
-  const headerBuf = Buffer.from(header);
-  if (expectedBuf.length !== headerBuf.length) return false;
-  return crypto.timingSafeEqual(expectedBuf, headerBuf);
+  return timingSafeEqualString(expected, header);
+}
+
+export const ALLOWED_DELIVERY_STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
+
+const DELIVERY_STATUS_RANK = {
+  pending: 0,
+  queued: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+};
+
+export function shouldAdvanceDeliveryStatus(currentStatus, nextStatus) {
+  const next = String(nextStatus || '').toLowerCase();
+  if (!ALLOWED_DELIVERY_STATUSES.has(next)) return false;
+
+  const current = String(currentStatus || '').toLowerCase();
+  if (current === next) return false;
+
+  if (next === 'failed') {
+    return current !== 'delivered' && current !== 'read';
+  }
+  if (current === 'failed') {
+    return next === 'delivered' || next === 'read';
+  }
+
+  const nextRank = DELIVERY_STATUS_RANK[next] ?? -1;
+  const currentRank = DELIVERY_STATUS_RANK[current] ?? -1;
+  return nextRank > currentRank;
+}
+
+export function extractStatusErrorMessage(statusEvent) {
+  const first = Array.isArray(statusEvent?.errors) ? statusEvent.errors[0] : null;
+  if (!first) return null;
+
+  const parts = [];
+  if (first.code != null) parts.push(`[${first.code}]`);
+  const headline = first.title || first.message;
+  if (headline) parts.push(String(headline));
+  const details = first.error_data?.details;
+  if (details && String(details) !== String(headline || '')) {
+    parts.push(String(details));
+  }
+  const combined = parts.join(' ').trim();
+  return combined ? combined.slice(0, 500) : null;
+}
+
+export async function handleDeliveryStatusUpdate(statusEvent, { dbQuery = query } = {}) {
+  const providerMessageId = typeof statusEvent?.id === 'string' ? statusEvent.id.trim() : '';
+  const nextStatus = String(statusEvent?.status || '').toLowerCase();
+
+  if (!providerMessageId || !ALLOWED_DELIVERY_STATUSES.has(nextStatus)) {
+    return { updated: false, reason: 'ignored' };
+  }
+
+  const errorMessage = nextStatus === 'failed' ? extractStatusErrorMessage(statusEvent) : null;
+
+  const { rows } = await dbQuery(
+    `SELECT id, status, error_message
+     FROM whatsapp_message_logs
+     WHERE provider_message_id = $1
+     LIMIT 1`,
+    [providerMessageId]
+  );
+
+  const existing = rows?.[0];
+  if (!existing) {
+    return { updated: false, reason: 'not_found', providerMessageId, status: nextStatus };
+  }
+
+  if (!shouldAdvanceDeliveryStatus(existing.status, nextStatus)) {
+    return {
+      updated: false,
+      reason: 'unchanged_or_stale',
+      id: existing.id,
+      currentStatus: existing.status,
+      status: nextStatus,
+    };
+  }
+
+  await dbQuery(
+    `UPDATE whatsapp_message_logs
+     SET status = $1,
+         error_message = COALESCE($2, error_message)
+     WHERE id = $3`,
+    [nextStatus, errorMessage, existing.id]
+  );
+
+  return {
+    updated: true,
+    id: existing.id,
+    previousStatus: existing.status,
+    status: nextStatus,
+    errorMessage,
+  };
 }
 
 // Normalizes an inbound Meta message into the plain string the flow engine matches against —
@@ -182,7 +291,14 @@ async function handleInboundMessage(message) {
   await sendRendered(conversation.id, phone, rendered);
 }
 
-router.post('/webhook', async (req, res) => {
+export async function handleWebhookPost(
+  req,
+  res,
+  {
+    onInboundMessage = handleInboundMessage,
+    onDeliveryStatus = handleDeliveryStatusUpdate,
+  } = {}
+) {
   if (!verifySignature(req)) return res.sendStatus(401);
 
   // Always ack quickly — Meta expects a fast 200 and will retry if it doesn't get one.
@@ -192,15 +308,26 @@ router.post('/webhook', async (req, res) => {
     const entries = req.body?.entry || [];
     for (const entry of entries) {
       for (const change of entry.changes || []) {
+        const statuses = change.value?.statuses || [];
+        for (const statusEvent of statuses) {
+          await onDeliveryStatus(statusEvent).catch((err) =>
+            console.error('[whatsapp] failed to handle delivery status update', err)
+          );
+        }
+
         const messages = change.value?.messages || [];
         for (const message of messages) {
-          await handleInboundMessage(message).catch((err) => console.error('[whatsapp] failed to handle inbound message', err));
+          await onInboundMessage(message).catch((err) =>
+            console.error('[whatsapp] failed to handle inbound message', err)
+          );
         }
       }
     }
   } catch (err) {
     console.error('[whatsapp] webhook processing error', err);
   }
-});
+}
+
+router.post('/webhook', (req, res) => handleWebhookPost(req, res));
 
 export default router;

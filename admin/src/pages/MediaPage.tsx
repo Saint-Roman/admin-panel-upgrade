@@ -188,7 +188,10 @@ export function MediaPage() {
 
       {status && !status.configured && (
         <p className="rounded-md border border-destructive/40 p-3 text-sm text-muted-foreground">
-          Cloudinary isn't configured yet — add <code className="rounded bg-muted px-1">CLOUDINARY_*</code> keys to{' '}
+          Image storage isn't configured yet — add <code className="rounded bg-muted px-1">AWS_REGION</code>,{' '}
+          <code className="rounded bg-muted px-1">AWS_S3_BUCKET</code>,{' '}
+          <code className="rounded bg-muted px-1">AWS_ACCESS_KEY_ID</code>, and{' '}
+          <code className="rounded bg-muted px-1">AWS_SECRET_ACCESS_KEY</code> to{' '}
           <code className="rounded bg-muted px-1">server/.env</code> and restart the API server to enable uploads.
         </p>
       )}

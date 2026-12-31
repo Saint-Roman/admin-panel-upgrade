@@ -50,7 +50,15 @@ import { checkDbHealth } from './config/db.js';
 const app = express();
 app.set('trust proxy', 1);
 const PORT = process.env.PORT || 4000;
-const CORS_ORIGIN = (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',');
+const CORS_ORIGIN = (process.env.CORS_ORIGIN || 'http://localhost:5173')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const ALLOWED_ORIGINS = new Set([
+  'https://admin-panel-upgrade-1.onrender.com',
+  ...CORS_ORIGIN,
+]);
 
 // In development, browser-sync may pick any available port (3000, 3001, 3002, …).
 // Instead of maintaining a fixed list, allow any localhost origin so CORS never
@@ -61,7 +69,7 @@ const CORS_ORIGIN = (process.env.CORS_ORIGIN || 'http://localhost:5173').split('
 // the dashboard keep whatever name was typed in, e.g. "saint-roman-main-1" instead
 // of "saint-roman-admin") — so an exact-match CORS_ORIGIN list silently breaks the
 // moment a service is renamed. Any *.onrender.com subdomain starting with
-// "saint-roman" is trusted the same way, on top of the explicit CORS_ORIGIN list.
+// "saint-roman" is trusted the same way, on top of the explicit ALLOWED_ORIGINS set.
 const isProduction = process.env.NODE_ENV === 'production';
 
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
@@ -69,11 +77,24 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 const corsOptions = {
   origin: function (origin, callback) {
     if (!origin) return callback(null, true);
-    if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return callback(null, true);
-    if (/^https:\/\/saint-roman[a-z0-9-]*\.onrender\.com$/.test(origin)) return callback(null, true);
-    if (CORS_ORIGIN.includes(origin)) return callback(null, true);
-    callback(new Error('Not allowed by CORS'));
+    const normalized = origin.trim().replace(/\/+$/, '');
+    if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized)) {
+      return callback(null, true);
+    }
+    if (/^https:\/\/saint-roman[a-z0-9-]*\.onrender\.com$/.test(normalized)) {
+      return callback(null, true);
+    }
+    if (ALLOWED_ORIGINS.has(normalized)) {
+      return callback(null, true);
+    }
+    const err = new Error('Not allowed by CORS');
+    err.status = 403;
+    return callback(err);
   },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  optionsSuccessStatus: 204,
 };
 
 app.use(cors(corsOptions));
@@ -145,6 +166,9 @@ app.use('/api/search', searchRoutes);
 app.use('/api/communications', communicationsRoutes);
 app.use((err, req, res, next) => {
   console.error(err);
+  if (err.status === 403 && err.message === 'Not allowed by CORS') {
+    return res.status(403).json({ error: 'Not allowed by CORS' });
+  }
   if (err.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Image is too large. Please use a smaller file.' });
   }

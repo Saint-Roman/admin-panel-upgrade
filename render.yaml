@@ -20,7 +20,7 @@ services:
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: CORS_ORIGIN
-        value: https://saint-roman-storefront.onrender.com,https://saint-roman-admin.onrender.com
+        value: https://saint-roman-storefront.onrender.com,https://saint-roman-admin.onrender.com,https://admin-panel-upgrade-1.onrender.com
       - key: WHATSAPP_TOKEN
         sync: false
       - key: WHATSAPP_PHONE_NUMBER_ID
@@ -30,6 +30,18 @@ services:
       - key: WHATSAPP_APP_SECRET
         sync: false
       - key: CRON_SECRET
+        sync: false
+      - key: IMAGE_STORAGE_PROVIDER
+        value: s3
+      - key: AWS_REGION
+        value: ap-south-1
+      - key: AWS_S3_BUCKET
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_S3_PUBLIC_BASE_URL
         sync: false
 
   # Scheduled abandoned-cart reminder runner (calls /api/abandoned-carts/run-scheduled every 30 min)

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { query } from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
-import { destroyImage, isConfigured } from '../lib/cloudinary.js';
+import { destroyImage } from '../lib/storage.js';
 import { logAudit } from '../lib/audit.js';
 import { requirePermission } from '../lib/inventoryLedger.js';
 
@@ -114,7 +114,7 @@ router.put('/:id', requireAuth, requirePermission('products.edit'), async (req, 
   }
 });
 
-// Remove an asset from the library AND from Cloudinary storage, blocking if actively referenced unless ?force=true
+// Remove an asset from the library AND from cloud storage (AWS S3 or legacy Cloudinary), blocking if actively referenced unless ?force=true
 router.delete('/:id', requireAuth, requirePermission('products.edit'), async (req, res) => {
   try {
     const { rows } = await query(
@@ -136,11 +136,11 @@ router.delete('/:id', requireAuth, requirePermission('products.edit'), async (re
       }
     }
 
-    if (asset.public_id && isConfigured()) {
+    if (asset.public_id) {
       try {
-        await destroyImage(asset.public_id);
+        await destroyImage(asset.public_id, asset.url);
       } catch (err) {
-        console.error('[media] Cloudinary destroy failed:', err.message);
+        console.error('[media] Cloud storage destroy failed:', err.message);
       }
     }
 

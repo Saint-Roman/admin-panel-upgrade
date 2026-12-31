@@ -22,3 +22,6 @@ npm-debug.log*
 !.vscode/extensions.json
 .idea
 .DS_Store
+
+# Local image staging & mapping exports (never commit raw media batches)
+staging/
